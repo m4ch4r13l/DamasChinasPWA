@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Gamepad2, Palette, User, Users } from 'lucide-react';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { isFirebaseConfigured } from './firebase';
@@ -8,6 +8,7 @@ import {
   heartbeatRoomPresence,
   loadLocalProfile,
   markRoomPresenceInactive,
+  resignOnlineRoom,
   saveLocalProfile,
   signInWithGoogle,
   signOutGoogle,
@@ -54,6 +55,7 @@ export default function App() {
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
   const [onlineRoom, setOnlineRoom] = useState<OnlineRoom | null>(null);
   const [localConfig, setLocalConfig] = useState<LocalGameConfig | null>(null);
+  const skipPresenceCleanupForRef = useRef<string | null>(null);
 
   // Sync UI theme attribute on documentElement
   useEffect(() => {
@@ -123,20 +125,32 @@ export default function App() {
   // Subscribe active online room
   useEffect(() => {
     if (!activeRoomCode || !isSignedIn) return;
-    const unsub = subscribeRoom(activeRoomCode, (room) => {
-      if (!room) {
-        setOnlineRoom(null);
-        setActiveRoomCode(null);
-        setScreen('lobby');
-        return;
-      }
-      setOnlineRoom(room);
-      if (room.status === 'waiting') {
-        setScreen('waiting');
-      } else {
-        setScreen('game');
-      }
-    });
+    const unsub = subscribeRoom(
+      activeRoomCode,
+      (room) => {
+        if (!room) {
+          skipPresenceCleanupForRef.current = activeRoomCode;
+          setOnlineRoom(null);
+          setActiveRoomCode(null);
+          setScreen('lobby');
+          return;
+        }
+        setOnlineRoom(room);
+        if (room.status === 'waiting') {
+          setScreen('waiting');
+        } else {
+          setScreen('game');
+        }
+      },
+      (err) => {
+        if (err.code === 'permission-denied') {
+          skipPresenceCleanupForRef.current = activeRoomCode;
+          setOnlineRoom(null);
+          setActiveRoomCode(null);
+          setScreen('lobby');
+        }
+      },
+    );
     return () => unsub();
   }, [activeRoomCode, isSignedIn]);
 
@@ -160,6 +174,10 @@ export default function App() {
     return () => {
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVisibility);
+      if (skipPresenceCleanupForRef.current === activeRoomCode) {
+        skipPresenceCleanupForRef.current = null;
+        return;
+      }
       markRoomPresenceInactive(activeRoomCode, profile.uid);
     };
   }, [activeRoomCode, isSignedIn, profile.uid]);
@@ -228,6 +246,23 @@ export default function App() {
     setOnlineRoom(null);
     setLocalConfig(null);
     setScreen('tabs');
+  }, [activeRoomCode, profile.uid]);
+
+  const handleLeaveWaitingRoom = useCallback(() => {
+    const code = activeRoomCode;
+    if (code) {
+      skipPresenceCleanupForRef.current = code;
+    }
+    setActiveRoomCode(null);
+    setOnlineRoom(null);
+    setLocalConfig(null);
+    setScreen('lobby');
+    if (code && profile.uid !== 'local') {
+      // Wait a tick so room & message snapshot listeners unmount before delete/leave fires
+      window.setTimeout(() => {
+        resignOnlineRoom(code, profile.uid).catch(() => {});
+      }, 0);
+    }
   }, [activeRoomCode, profile.uid]);
 
   const handleProfileDeltaApplied = useCallback((res: EloSettlementResult) => {
@@ -320,7 +355,7 @@ export default function App() {
           room={onlineRoom}
           profile={profile}
           friendships={friendships}
-          onLeave={handleExitGameOrRoom}
+          onLeave={handleLeaveWaitingRoom}
         />
       )}
 

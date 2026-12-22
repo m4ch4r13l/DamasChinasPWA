@@ -243,11 +243,16 @@ export const GameView: React.FC<GameViewProps> = ({
   };
 
   // Subscribe online room chat
+  const isOnlineMember = Boolean(onlineRoom && onlineRoom.memberUids.includes(profile.uid));
   useEffect(() => {
-    if (!onlineRoom) return;
-    const unsub = subscribeRoomMessages(onlineRoom.roomCode, setChatMessages);
+    if (!onlineRoom || !isOnlineMember) return;
+    const unsub = subscribeRoomMessages(onlineRoom.roomCode, setChatMessages, (err) => {
+      if (err.code === 'permission-denied') {
+        setChatMessages([]);
+      }
+    });
     return () => unsub();
-  }, [onlineRoom?.roomCode]);
+  }, [onlineRoom?.roomCode, isOnlineMember]);
 
   // Live clock tick for Blitz mode
   useEffect(() => {

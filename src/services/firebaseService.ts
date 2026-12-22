@@ -1229,8 +1229,9 @@ export function subscribePublicRooms(
 export function subscribeRoom(
   roomCode: string,
   onUpdate: (room: OnlineRoom | null) => void,
+  onError?: (err: { code?: string; message: string }) => void,
 ): Unsubscribe {
-  if (!db) return () => {};
+  if (!db || !roomCode) return () => {};
   const path = `online_rooms/${roomCode}`;
   return onSnapshot(
     doc(db, 'online_rooms', roomCode),
@@ -1238,7 +1239,13 @@ export function subscribeRoom(
       onUpdate(snap.exists() ? normalizeRoomDoc(snap.data() as Record<string, unknown>) : null);
     },
     (err) => {
+      const code = (err as { code?: string })?.code;
+      if (code === 'permission-denied' && onError) {
+        onError({ code, message: err.message });
+        return;
+      }
       logFirestoreError(err, OperationType.GET, path);
+      onError?.({ code, message: err.message });
     },
   );
 }
@@ -1344,8 +1351,9 @@ export async function settleRoomEloForUser(
 export function subscribeRoomMessages(
   roomCode: string,
   onUpdate: (messages: ChatMessage[]) => void,
+  onError?: (err: { code?: string; message: string }) => void,
 ): Unsubscribe {
-  if (!db) return () => {};
+  if (!db || !roomCode) return () => {};
   const q = query(
     collection(db, 'online_rooms', roomCode, 'messages'),
     orderBy('createdAt', 'asc'),
@@ -1363,7 +1371,13 @@ export function subscribeRoomMessages(
       );
     },
     (err) => {
+      const code = (err as { code?: string })?.code;
+      if (code === 'permission-denied' && onError) {
+        onError({ code, message: err.message });
+        return;
+      }
       logFirestoreError(err, OperationType.LIST, path);
+      onError?.({ code, message: err.message });
     },
   );
 }

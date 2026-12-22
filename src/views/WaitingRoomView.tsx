@@ -5,7 +5,6 @@ import { CORNER_COLORS, PRESENCE_GRACE_MS } from '../game/constants';
 import {
   addBotToRoom,
   removeBotFromRoom,
-  resignOnlineRoom,
   sendMatchInvite,
   sendRoomMessage,
   startOnlineRoom,
@@ -45,10 +44,17 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
   const isHost = room.hostUid === profile.uid;
   const acceptedFriends = friendships.filter((f) => f.status === 'accepted');
 
+  const isMember = room.memberUids.includes(profile.uid);
+
   useEffect(() => {
-    const unsub = subscribeRoomMessages(room.roomCode, setMessages);
+    if (!isMember) return;
+    const unsub = subscribeRoomMessages(room.roomCode, setMessages, (err) => {
+      if (err.code === 'permission-denied') {
+        setMessages([]);
+      }
+    });
     return () => unsub();
-  }, [room.roomCode]);
+  }, [room.roomCode, isMember]);
 
   const handleCopy = async () => {
     try {
@@ -72,12 +78,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
     }
   };
 
-  const handleLeave = async () => {
-    try {
-      await resignOnlineRoom(room.roomCode, profile.uid);
-    } catch {
-      // ignore
-    }
+  const handleLeave = () => {
     onLeave();
   };
 
