@@ -53,6 +53,7 @@ import {
   settleRoomEloForUser,
   submitOnlineMove,
   subscribeRoomMessages,
+  terminateOnlineRoomAsHost,
   timeoutPlayerInBlitzRoom,
   updateOnlineArcaneState,
 } from '../services/firebaseService';
@@ -78,17 +79,20 @@ import {
   playVictorySound,
 } from '../utils/audio';
 
+export const LOCAL_MATCH_STORAGE_KEY = 'damas_arcanas_local_match_v1';
+
 interface GameViewProps {
   profile: UserProfile;
   onlineRoom: OnlineRoom | null;
   localConfig: LocalGameConfig | null;
+  initialLocalState?: LocalMatchState | null;
   onExit: () => void;
   onEnterNewOnlineRoom: (room: OnlineRoom) => void;
   onProfileDeltaApplied: (eloResult: EloSettlementResult) => void;
   onUpdateProfile?: (patch: Partial<UserProfile>) => void;
 }
 
-interface LocalMatchState {
+export interface LocalMatchState {
   gameMode: GameMode;
   players: RoomPlayer[];
   boardState: string;
@@ -98,9 +102,46 @@ interface LocalMatchState {
   status: 'playing' | 'finished';
   winnerCornerId: CornerId | null;
   winnerUid: string | null;
+  endReason?: 'normal' | 'resign' | 'timeout' | 'terminated';
   arcaneState: ArcaneState | null;
   blitzState: BlitzState | null;
   turnTimer: number;
+}
+
+export interface SavedLocalMatch {
+  config: LocalGameConfig;
+  state: LocalMatchState;
+}
+
+export function loadSavedLocalMatch(): SavedLocalMatch | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_MATCH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedLocalMatch;
+    if (!parsed?.config || !parsed?.state || parsed.state.status !== 'playing') return null;
+    if (typeof parsed.state.boardState !== 'string' || parsed.state.boardState.length !== 121) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalMatch(config: LocalGameConfig, state: LocalMatchState): void {
+  try {
+    localStorage.setItem(LOCAL_MATCH_STORAGE_KEY, JSON.stringify({ config, state }));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function clearSavedLocalMatch(): void {
+  try {
+    localStorage.removeItem(LOCAL_MATCH_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function createLocalMatch(config: LocalGameConfig, profile: UserProfile): LocalMatchState {
@@ -168,15 +209,27 @@ export const GameView: React.FC<GameViewProps> = ({
   profile,
   onlineRoom,
   localConfig,
+  initialLocalState = null,
   onExit,
   onEnterNewOnlineRoom,
   onProfileDeltaApplied,
   onUpdateProfile,
 }) => {
   const isOnline = Boolean(onlineRoom);
-  const [localState, setLocalState] = useState<LocalMatchState | null>(() =>
-    localConfig ? createLocalMatch(localConfig, profile) : null,
-  );
+  const [localState, setLocalState] = useState<LocalMatchState | null>(() => {
+    if (initialLocalState && localConfig) return initialLocalState;
+    return localConfig ? createLocalMatch(localConfig, profile) : null;
+  });
+
+  // Persist active local match so reloading the page resumes the exact game
+  useEffect(() => {
+    if (isOnline || !localConfig || !localState) return;
+    if (localState.status === 'playing') {
+      saveLocalMatch(localConfig, localState);
+    } else {
+      clearSavedLocalMatch();
+    }
+  }, [isOnline, localConfig, localState]);
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [activePowerTargeting, setActivePowerTargeting] = useState<ArcanePowerType | null>(null);
@@ -466,11 +519,13 @@ export const GameView: React.FC<GameViewProps> = ({
       settledRef.current = false;
       return;
     }
-    if (!victorySoundRef.current) {
+    const isTerminatedRoom = onlineRoom?.endReason === 'terminated';
+    const isLocalResignEnd = !isOnline && localState?.endReason === 'resign';
+    if (!victorySoundRef.current && !isTerminatedRoom && !isLocalResignEnd) {
       victorySoundRef.current = true;
       playVictorySound(soundOpts);
     }
-    if (isOnline && onlineRoom && !settledRef.current) {
+    if (isOnline && onlineRoom && !isTerminatedRoom && !settledRef.current) {
       settledRef.current = true;
       settleRoomEloForUser(onlineRoom, profile.uid)
         .then((res) => {
@@ -481,7 +536,7 @@ export const GameView: React.FC<GameViewProps> = ({
         })
         .catch(() => {});
     }
-  }, [status, isOnline, onlineRoom, profile.uid, soundOpts, onProfileDeltaApplied]);
+  }, [status, isOnline, onlineRoom, localState?.endReason, profile.uid, soundOpts, onProfileDeltaApplied]);
 
   // Legal moves map for selected piece (supports off-turn strategy preview for your own pieces)
   const activeSelectionCorner: CornerId | null = canHumanAct
@@ -624,32 +679,40 @@ export const GameView: React.FC<GameViewProps> = ({
     }
   };
 
+  const isOnlineHost = Boolean(isOnline && onlineRoom && onlineRoom.hostUid === profile.uid);
+  const activePlayerCount = countActivePlayers(players).length;
+
   const handleResign = async () => {
     setConfirmResign(false);
     if (isOnline && onlineRoom) {
       await resignOnlineRoom(onlineRoom.roomCode, profile.uid);
       onExit();
     } else if (localState) {
+      // Surrendering in a local match always ends the entire match immediately
+      clearSavedLocalMatch();
       const nextPlayers = localState.players.map((p) =>
         p.cornerId === currentCornerId ? { ...p, resigned: true } : p,
       );
       const remaining = countActivePlayers(nextPlayers);
-      if (remaining.length <= 1) {
-        const winner = remaining[0] ?? null;
-        setLocalState({
-          ...localState,
-          players: nextPlayers,
-          status: 'finished',
-          winnerCornerId: winner?.cornerId ?? null,
-          winnerUid: winner?.uid ?? null,
-        });
-      } else {
-        setLocalState({
-          ...localState,
-          players: nextPlayers,
-          currentCornerId: findNextActiveCorner(nextPlayers, currentCornerId),
-        });
-      }
+      const winner = remaining.length === 1 ? remaining[0] : null;
+      setLocalState({
+        ...localState,
+        players: nextPlayers,
+        status: 'finished',
+        endReason: 'resign',
+        winnerCornerId: winner?.cornerId ?? null,
+        winnerUid: winner?.uid ?? null,
+      });
+    }
+  };
+
+  const handleTerminateAsHost = async () => {
+    setConfirmResign(false);
+    if (!isOnline || !onlineRoom) return;
+    try {
+      await terminateOnlineRoomAsHost(onlineRoom.roomCode, profile.uid, profile.displayName);
+    } catch {
+      showToast('No se pudo finalizar la sala.');
     }
   };
 
@@ -714,18 +777,19 @@ export const GameView: React.FC<GameViewProps> = ({
 
   const handleShareRoom = async () => {
     if (!onlineRoom) return;
-    const text = `Únete a mi sala de Damas Arcanas: ${onlineRoom.roomCode}`;
+    const shareUrl = `${window.location.origin}${window.location.pathname}#/sala/${onlineRoom.roomCode}`;
+    const text = `Únete a mi sala de Damas Arcanas (${onlineRoom.roomCode}): ${shareUrl}`;
     try {
       if (navigator.share) {
-        await navigator.share({ title: 'Damas Arcanas', text });
+        await navigator.share({ title: 'Damas Arcanas', text, url: shareUrl });
         return;
       }
     } catch {
       // fall back to clipboard
     }
     try {
-      await navigator.clipboard.writeText(onlineRoom.roomCode);
-      showToast(`Código copiado: ${onlineRoom.roomCode}`);
+      await navigator.clipboard.writeText(shareUrl);
+      showToast(`Enlace copiado · Sala ${onlineRoom.roomCode}`);
     } catch {
       showToast(`Sala: ${onlineRoom.roomCode}`);
     }
@@ -1396,28 +1460,116 @@ export const GameView: React.FC<GameViewProps> = ({
         </div>
       )}
 
-      {/* Resign confirmation dialog */}
+      {/* Resign / Host Terminate confirmation dialog */}
       {confirmResign && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <div className="w-full max-w-xs rounded-2xl border border-line bg-surface p-5 text-center theme-shadow">
-            <h3 className="font-display text-lg font-bold text-ink">¿Abandonar la partida?</h3>
+            <h3 className="font-display text-lg font-bold text-ink">
+              {!isOnline
+                ? '¿Terminar la partida?'
+                : isOnlineHost
+                  ? '¿Finalizar la sala?'
+                  : '¿Abandonar la partida?'}
+            </h3>
             <p className="mt-1.5 text-xs text-muted">
-              {isOnline ? 'Contará como rendición en la sala.' : 'El jugador actual quedará fuera de la partida.'}
+              {!isOnline
+                ? 'Al rendirte se finalizará la partida local por completo.'
+                : isOnlineHost
+                  ? 'Como anfitrión puedes terminar la partida para toda la sala de inmediato.'
+                  : 'Contará como rendición en la sala.'}
             </p>
-            <div className="mt-5 grid grid-cols-2 gap-2.5">
+            <div className="mt-5 flex flex-col gap-2">
+              {isOnlineHost ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleTerminateAsHost}
+                    className="w-full rounded-xl bg-danger py-2.5 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Terminar partida para todos
+                  </button>
+                  {activePlayerCount >= 3 && (
+                    <button
+                      type="button"
+                      onClick={handleResign}
+                      className="w-full rounded-xl border border-danger/50 bg-danger-bg py-2.5 text-xs font-semibold text-danger-ink cursor-pointer"
+                    >
+                      Solo rendirme yo
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResign(false)}
+                    className="w-full rounded-xl border border-line bg-elevated py-2.5 text-xs font-semibold text-ink cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                </>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResign(false)}
+                    className="rounded-xl border border-line bg-elevated py-2.5 text-xs font-semibold text-ink cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResign}
+                    className="rounded-xl bg-danger py-2.5 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    {!isOnline ? 'Terminar' : 'Rendirse'}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Terminated / no-winner end overlay (host ended room OR local surrender without single winner) */}
+      {status === 'finished' && (onlineRoom?.endReason === 'terminated' || winnerCornerId === null) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-3xl border border-line bg-surface p-6 text-center theme-shadow space-y-4">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-danger/40 bg-danger-bg text-danger-ink">
+              <Flag size={22} />
+            </div>
+            <div>
+              <h3 className="font-display text-xl font-bold text-ink">Partida finalizada</h3>
+              <p className="mt-1.5 text-xs text-muted leading-relaxed">
+                {onlineRoom?.endReason === 'terminated'
+                  ? `El anfitrión${onlineRoom.endedByName ? ` (${onlineRoom.endedByName})` : ''} terminó la partida de la sala.`
+                  : 'La partida local ha terminado.'}
+              </p>
+            </div>
+            <div className="text-[11px] font-mono-num text-muted">
+              Movimientos jugados: {moveCount}
+            </div>
+            <div className="grid grid-cols-1 gap-2 pt-1">
+              {!isOnline ? (
+                <button
+                  type="button"
+                  onClick={handleRematch}
+                  className="w-full rounded-xl bg-accent py-2.5 text-xs font-semibold text-accent-fg cursor-pointer"
+                >
+                  Jugar otra vez
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCreateNewRoom}
+                  className="w-full rounded-xl bg-accent py-2.5 text-xs font-semibold text-accent-fg cursor-pointer"
+                >
+                  Crear nueva sala
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setConfirmResign(false)}
-                className="rounded-xl border border-line bg-elevated py-2.5 text-xs font-semibold text-ink cursor-pointer"
+                onClick={onExit}
+                className="w-full rounded-xl border border-line bg-elevated py-2.5 text-xs font-semibold text-ink cursor-pointer"
               >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleResign}
-                className="rounded-xl bg-danger py-2.5 text-xs font-semibold text-white cursor-pointer"
-              >
-                Rendirse
+                Volver al inicio
               </button>
             </div>
           </div>
@@ -1425,7 +1577,7 @@ export const GameView: React.FC<GameViewProps> = ({
       )}
 
       {/* Victory overlay */}
-      {status === 'finished' && winnerCornerId !== null && (
+      {status === 'finished' && onlineRoom?.endReason !== 'terminated' && winnerCornerId !== null && (
         <VictoryOverlay
           winnerName={winnerPlayer?.name ?? 'Jugador'}
           winnerCornerId={winnerCornerId}

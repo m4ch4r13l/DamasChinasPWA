@@ -1119,6 +1119,37 @@ export async function resignOnlineRoom(roomCode: string, uid: string): Promise<v
   });
 }
 
+/**
+ * Ends an active online room immediately for all players (host only).
+ * Matches exact Firestore rule `canResignOrTerminate` -> `endReason == 'terminated'`
+ * (must NOT include winnerUid or winnerName).
+ */
+export async function terminateOnlineRoomAsHost(
+  roomCode: string,
+  hostUid: string,
+  hostName: string,
+): Promise<void> {
+  if (!db) return;
+  const roomRef = doc(db, 'online_rooms', roomCode);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(roomRef);
+    if (!snap.exists()) return;
+    const room = normalizeRoomDoc(snap.data() as Record<string, unknown>);
+    if (room.status !== 'playing') return;
+    if (room.hostUid !== hostUid) {
+      throw new Error('Solo el anfitrión puede terminar la partida de la sala.');
+    }
+    tx.update(roomRef, {
+      status: 'finished',
+      endReason: 'terminated',
+      endedByUid: hostUid,
+      endedByName: sanitizeDisplayName(hostName).slice(0, 30),
+      expiresAt: futureTimestamp(TTL_FINISHED_MS),
+      updatedAt: serverTimestamp(),
+    });
+  });
+}
+
 export async function timeoutPlayerInBlitzRoom(
   roomCode: string,
   timedOutCornerId: CornerId,

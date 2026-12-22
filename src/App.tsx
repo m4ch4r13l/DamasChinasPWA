@@ -31,7 +31,12 @@ import type {
   UserProfile,
 } from './types/game';
 import { AppearanceView } from './views/AppearanceView';
-import { GameView } from './views/GameView';
+import {
+  GameView,
+  clearSavedLocalMatch,
+  loadSavedLocalMatch,
+  type LocalMatchState,
+} from './views/GameView';
 import { HomeView } from './views/HomeView';
 import { LobbyView } from './views/LobbyView';
 import { ProfileView } from './views/ProfileView';
@@ -41,10 +46,78 @@ import { WaitingRoomView } from './views/WaitingRoomView';
 type ActiveTab = 'play' | 'social' | 'appearance' | 'profile';
 type Screen = 'tabs' | 'lobby' | 'waiting' | 'game';
 
+interface ParsedRoute {
+  screen: Screen;
+  tab: ActiveTab;
+  roomCode: string | null;
+  isLocalGame: boolean;
+}
+
+const ROOM_CODE_RE = /^[A-Z0-9]{6}$/;
+
+function parseHashRoute(rawHash: string): ParsedRoute {
+  const cleaned = rawHash.replace(/^#\/?/, '').trim();
+  if (!cleaned) return { screen: 'tabs', tab: 'play', roomCode: null, isLocalGame: false };
+
+  const parts = cleaned.split('/').filter(Boolean);
+  const head = (parts[0] ?? '').toLowerCase();
+  const arg = (parts[1] ?? '').toUpperCase();
+
+  if (head === 'social') return { screen: 'tabs', tab: 'social', roomCode: null, isLocalGame: false };
+  if (head === 'apariencia' || head === 'appearance') {
+    return { screen: 'tabs', tab: 'appearance', roomCode: null, isLocalGame: false };
+  }
+  if (head === 'perfil' || head === 'profile') {
+    return { screen: 'tabs', tab: 'profile', roomCode: null, isLocalGame: false };
+  }
+  if (head === 'online' || head === 'lobby') {
+    return { screen: 'lobby', tab: 'play', roomCode: null, isLocalGame: false };
+  }
+  if ((head === 'sala' || head === 'waiting') && ROOM_CODE_RE.test(arg)) {
+    return { screen: 'waiting', tab: 'play', roomCode: arg, isLocalGame: false };
+  }
+  if ((head === 'partida' || head === 'game') && ROOM_CODE_RE.test(arg)) {
+    return { screen: 'game', tab: 'play', roomCode: arg, isLocalGame: false };
+  }
+  if (head === 'local') {
+    return { screen: 'game', tab: 'play', roomCode: null, isLocalGame: true };
+  }
+  return { screen: 'tabs', tab: 'play', roomCode: null, isLocalGame: false };
+}
+
+function buildHashPath(screen: Screen, tab: ActiveTab, roomCode: string | null, isLocalGame: boolean): string {
+  if (screen === 'lobby') return '#/online';
+  if (screen === 'waiting' && roomCode) return `#/sala/${roomCode}`;
+  if (screen === 'game' && roomCode) return `#/partida/${roomCode}`;
+  if (screen === 'game' && isLocalGame) return '#/local';
+  if (tab === 'social') return '#/social';
+  if (tab === 'appearance') return '#/apariencia';
+  if (tab === 'profile') return '#/perfil';
+  return '#/';
+}
+
 export default function App() {
+  const initialRouteRef = useRef<ParsedRoute | null>(null);
+  const initialLocalRef = useRef<ReturnType<typeof loadSavedLocalMatch> | undefined>(undefined);
+  if (!initialRouteRef.current) {
+    initialRouteRef.current = parseHashRoute(
+      typeof window !== 'undefined' ? window.location.hash : '',
+    );
+  }
+  if (initialLocalRef.current === undefined) {
+    initialLocalRef.current = initialRouteRef.current.isLocalGame ? loadSavedLocalMatch() : null;
+  }
+
+  const initRoute = initialRouteRef.current;
+  const initSavedLocal = initialLocalRef.current;
+  const canRestoreLocal = initRoute.isLocalGame && Boolean(initSavedLocal);
+
   const [profile, setProfile] = useState<UserProfile>(() => loadLocalProfile());
-  const [activeTab, setActiveTab] = useState<ActiveTab>('play');
-  const [screen, setScreen] = useState<Screen>('tabs');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initRoute.tab);
+  const [screen, setScreen] = useState<Screen>(
+    initRoute.isLocalGame && !canRestoreLocal ? 'tabs' : initRoute.screen,
+  );
+  const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
 
   const [isSignedIn, setIsSignedIn] = useState(false);
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -54,10 +127,78 @@ export default function App() {
   const [friendships, setFriendships] = useState<FriendshipDoc[]>([]);
   const [incomingInvites, setIncomingInvites] = useState<MatchInviteDoc[]>([]);
 
-  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(initRoute.roomCode);
   const [onlineRoom, setOnlineRoom] = useState<OnlineRoom | null>(null);
-  const [localConfig, setLocalConfig] = useState<LocalGameConfig | null>(null);
+  const [localConfig, setLocalConfig] = useState<LocalGameConfig | null>(
+    canRestoreLocal ? initSavedLocal!.config : null,
+  );
+  const [restoredLocalState, setRestoredLocalState] = useState<LocalMatchState | null>(
+    canRestoreLocal ? initSavedLocal!.state : null,
+  );
   const skipPresenceCleanupForRef = useRef<string | null>(null);
+  const applyingHashChangeRef = useRef(false);
+
+  // Keep browser URL hash synchronized with current view so reloading stays on the same screen
+  useEffect(() => {
+    if (applyingHashChangeRef.current) {
+      applyingHashChangeRef.current = false;
+      return;
+    }
+    const targetHash = buildHashPath(
+      screen,
+      activeTab,
+      activeRoomCode,
+      Boolean(localConfig) && !activeRoomCode,
+    );
+    if (window.location.hash !== targetHash) {
+      const replace =
+        (targetHash.startsWith('#/partida/') && window.location.hash.startsWith('#/sala/')) ||
+        (targetHash.startsWith('#/sala/') && window.location.hash.startsWith('#/partida/'));
+      if (replace) {
+        window.history.replaceState(null, '', targetHash);
+      } else {
+        window.location.hash = targetHash;
+      }
+    }
+  }, [screen, activeTab, activeRoomCode, localConfig]);
+
+  // Listen to browser Back / Forward navigation
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHashRoute(window.location.hash);
+      applyingHashChangeRef.current = true;
+      if (parsed.roomCode) {
+        setLocalConfig(null);
+        setRestoredLocalState(null);
+        setActiveRoomCode(parsed.roomCode);
+        setScreen(parsed.screen);
+      } else if (parsed.isLocalGame) {
+        const saved = loadSavedLocalMatch();
+        if (saved) {
+          setActiveRoomCode(null);
+          setOnlineRoom(null);
+          setLocalConfig(saved.config);
+          setRestoredLocalState(saved.state);
+          setScreen('game');
+        } else {
+          setScreen('tabs');
+          setActiveTab('play');
+        }
+      } else {
+        if (activeRoomCode) {
+          skipPresenceCleanupForRef.current = activeRoomCode;
+        }
+        setActiveRoomCode(null);
+        setOnlineRoom(null);
+        setLocalConfig(null);
+        setRestoredLocalState(null);
+        setActiveTab(parsed.tab);
+        setScreen(parsed.screen);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [activeRoomCode]);
 
   // Sync UI theme attribute and browser chrome theme-color meta tag
   useEffect(() => {
@@ -76,6 +217,7 @@ export default function App() {
     checkGoogleRedirectResult().catch(() => {});
 
     const unsub = subscribeAuthState(async (fbUser) => {
+      setAuthReady(true);
       if (fbUser) {
         setIsSignedIn(true);
         setUserEmail(fbUser.email);
@@ -232,26 +374,32 @@ export default function App() {
   );
 
   const handleEnterRoom = useCallback((room: OnlineRoom) => {
+    clearSavedLocalMatch();
     setLocalConfig(null);
+    setRestoredLocalState(null);
     setOnlineRoom(room);
     setActiveRoomCode(room.roomCode);
     setScreen(room.status === 'waiting' ? 'waiting' : 'game');
   }, []);
 
   const handleStartLocalGame = useCallback((config: LocalGameConfig) => {
+    clearSavedLocalMatch();
     setActiveRoomCode(null);
     setOnlineRoom(null);
     setLocalConfig(config);
+    setRestoredLocalState(null);
     setScreen('game');
   }, []);
 
   const handleExitGameOrRoom = useCallback(() => {
+    clearSavedLocalMatch();
     if (activeRoomCode && profile.uid !== 'local') {
       markRoomPresenceInactive(activeRoomCode, profile.uid);
     }
     setActiveRoomCode(null);
     setOnlineRoom(null);
     setLocalConfig(null);
+    setRestoredLocalState(null);
     setScreen('tabs');
   }, [activeRoomCode, profile.uid]);
 
@@ -481,6 +629,47 @@ export default function App() {
           />
         )}
 
+        {(screen === 'waiting' || screen === 'game') && activeRoomCode && !onlineRoom && (
+          <div className="min-h-dvh flex items-center justify-center p-6">
+            <div className="w-full max-w-sm rounded-3xl border border-line bg-surface p-6 text-center theme-shadow space-y-4">
+              {!(authReady && !isSignedIn) && (
+                <div className="mx-auto h-10 w-10 rounded-full border-2 border-accent border-t-transparent animate-spin" />
+              )}
+              <div>
+                <h2 className="font-display text-lg font-bold text-ink">
+                  {authReady && !isSignedIn
+                    ? `Sala ${activeRoomCode}`
+                    : `Reconectando a sala ${activeRoomCode}...`}
+                </h2>
+                <p className="mt-1 text-xs text-muted">
+                  {authReady && !isSignedIn
+                    ? 'Inicia sesión con Google para reconectarte a esta partida online.'
+                    : 'Recuperando el estado actual de la partida.'}
+                </p>
+              </div>
+              <div className="flex flex-col gap-2">
+                {authReady && !isSignedIn && (
+                  <button
+                    type="button"
+                    onClick={handleSignIn}
+                    disabled={authBusy}
+                    className="w-full rounded-xl bg-accent py-2.5 text-xs font-semibold text-accent-fg cursor-pointer disabled:opacity-50"
+                  >
+                    {authBusy ? 'Conectando...' : 'Iniciar sesión con Google'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleExitGameOrRoom}
+                  className="w-full rounded-xl border border-line bg-elevated py-2.5 text-xs font-semibold text-ink cursor-pointer"
+                >
+                  Volver al inicio
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {screen === 'waiting' && onlineRoom && (
           <WaitingRoomView
             room={onlineRoom}
@@ -495,6 +684,7 @@ export default function App() {
             profile={profile}
             onlineRoom={onlineRoom}
             localConfig={localConfig}
+            initialLocalState={restoredLocalState}
             onExit={handleExitGameOrRoom}
             onEnterNewOnlineRoom={handleEnterRoom}
             onProfileDeltaApplied={handleProfileDeltaApplied}
