@@ -1,0 +1,161 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-app: #0B0A10;
+  --bg-surface: #161421;
+  --bg-deep: #1F1C2E;
+  --bg-elevated: #1D1A2B;
+  --bg-highlight: #1A1728;
+  --bg-error: #331822;
+  --accent-primary: #7C3AED;
+  --accent-bright: #9D6BFF;
+  --accent-soft: #5B21B6;
+  --accent-secondary: #06B6D4;
+  --text-primary: #FFFFFF;
+  --text-secondary: #9490A8;
+  --border-outline: #342F4C;
+  --border-subtle: #262238;
+  --color-success: #10B981;
+  --color-error: #EF4444;
+  --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    touch-action: manipulation;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button, a, [role="button"] {
+    touch-action: manipulation;
+  }
+}
+
+/* Theme accent variants driven by uiTheme */
+[data-ui-theme="midnight_cyan"] {
+  --accent-primary: #0891B2;
+  --accent-bright: #22D3EE;
+  --accent-soft: #155E75;
+  --accent-secondary: #9D6BFF;
+}
+
+[data-ui-theme="royal_amethyst"] {
+  --accent-primary: #9333EA;
+  --accent-bright: #C084FC;
+  --accent-soft: #6B21A8;
+  --accent-secondary: #F5B942;
+}
+
+/* Safe area utilities for iPhone notch / Dynamic Island / home indicator */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.bottom-nav-safe {
+  bottom: max(0.625rem, env(safe-area-inset-bottom, 0px));
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #262238;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #342F4C;
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulseRing {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.35;
+  }
+  100% {
+    transform: scale(0.92);
+    opacity: 0.75;
+  }
+}
+
+@keyframes eloPop {
+  0% {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-fade-in-up {
+  animation: fadeInUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-pulse-ring {
+  animation: pulseRing 1.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.animate-elo-pop {
+  animation: eloPop 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in-up,
+  .animate-pulse-ring,
+  .animate-elo-pop {
+    animation: none !important;
+  }
+}

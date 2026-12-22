@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="65%">
+      <stop offset="0%" stop-color="#1F1C2E" />
+      <stop offset="100%" stop-color="#0B0A10" />
+    </radialGradient>
+    <radialGradient id="gem" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#DAB0FF" />
+      <stop offset="50%" stop-color="#7C3AED" />
+      <stop offset="100%" stop-color="#441678" />
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <rect x="20" y="20" width="472" height="472" rx="96" fill="none" stroke="#342F4C" stroke-width="6" />
+  <g transform="translate(256, 256)">
+    <!-- 6-pointed arcane hexagram star -->
+    <polygon points="0,-168 145,84 -145,84" fill="none" stroke="#9D6BFF" stroke-width="14" stroke-linejoin="round" opacity="0.92" />
+    <polygon points="0,168 145,-84 -145,-84" fill="none" stroke="#06B6D4" stroke-width="14" stroke-linejoin="round" opacity="0.92" />
+    <!-- 6 corner pieces -->
+    <circle cx="0" cy="-168" r="18" fill="#2476E8" stroke="#91C8FF" stroke-width="4" />
+    <circle cx="145" cy="-84" r="18" fill="#EDA216" stroke="#FFE294" stroke-width="4" />
+    <circle cx="145" cy="84" r="18" fill="#16ABB8" stroke="#8EF2FA" stroke-width="4" />
+    <circle cx="0" cy="168" r="18" fill="#E0313F" stroke="#FF969D" stroke-width="4" />
+    <circle cx="-145" cy="84" r="18" fill="#924AE0" stroke="#DAB0FF" stroke-width="4" />
+    <circle cx="-145" cy="-84" r="18" fill="#1FA366" stroke="#8BF3BF" stroke-width="4" />
+    <!-- Central obsidian gem -->
+    <circle cx="0" cy="0" r="48" fill="url(#gem)" stroke="#FFFFFF" stroke-width="3" stroke-opacity="0.35" />
+    <ellipse cx="-14" cy="-16" rx="14" ry="8" transform="rotate(-35 -14 -16)" fill="#FFFFFF" opacity="0.55" />
+  </g>
+</svg>

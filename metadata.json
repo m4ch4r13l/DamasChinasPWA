@@ -1,0 +1,6 @@
+{
+  "name": "Damas Arcanas",
+  "description": "Damas Chinas estratégicas en modo Clásico, Blitz y Arcano. PWA compatible en vivo con Android, iPhone y PC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

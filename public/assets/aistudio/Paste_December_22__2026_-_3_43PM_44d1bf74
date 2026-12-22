@@ -1,0 +1,316 @@
+Actualiza el renderizador del tablero y las fichas de mi app web de "Damas Arcanas" para que sea VISUALMENTE IDÉNTICO a mi app Android, usando Canvas 2D procedural (sin imágenes PNG externas), con los 15 temas de tablero, las 15 fichas, sus texturas, decoraciones de borde, sombras, animaciones y compatibilidad exacta con Firestore.
+
+NO modifiques las API keys ni la configuración de Firebase. Crea módulos limpios (por ejemplo: boardThemes.ts, boardDecorations.ts, pieceRenderer.ts y el componente del Canvas con 2 capas: estática cacheada y dinámica).
+
+====================================================================
+1. COMPATIBILIDAD CON FIRESTORE (IDs EXACTOS)
+====================================================================
+- El campo `boardTheme` en `users/{uid}` usa el nombre exacto en MAYÚSCULAS (default: "GALAXY").
+- El campo `pieceStyle` en `users/{uid}` usa el wireValue exacto en snake_case (default: "cat_eye").
+- Las preferencias `animationsEnabled` (default true) y `animationSpeed` ("slow" | "normal" | "fast", default "normal") controlan la animación de saltos:
+  - slow: hopDurationMs = 310, pauseBetweenHopsMs = 48
+  - normal: hopDurationMs = 205, pauseBetweenHopsMs = 28
+  - fast: hopDurationMs = 115, pauseBetweenHopsMs = 14
+
+====================================================================
+2. ESCALA, PROYECCIÓN Y ORDEN DE CAPAS DEL TABLERO
+====================================================================
+En un Canvas cuadrado (soportando devicePixelRatio para nitidez Retina):
+- minDim = Math.min(width, height)
+- cx = width / 2, cy = height / 2
+- scale = (minDim * 0.435) / 12.6  (abreviado: s)
+- holeRadius = s * 0.56
+- marbleRadius = s * 0.70
+- plinthR = s * 14.35
+- Proyección axial (q, r) con rotación rotDeg en grados:
+  nx = Math.sqrt(3) * (q + r * 0.5)
+  ny = 1.5 * r
+  rad = rotDeg * Math.PI / 180
+  x = cx + (nx * cos(rad) - ny * sin(rad)) * s
+  y = cy + (nx * sin(rad) + ny * cos(rad)) * s
+- Rotación suave del tablero: calcular el delta mínimo en [-180, 180] para evitar giros largos (300° -> 0°).
+
+Usa 2 capas (canvas estático cacheado / offscreen + canvas dinámico):
+
+[CAPA 0 - Fondo dinámico detrás del plato]
+- Halo ambiental radial centrado en (cx, cy), radio = plinthR * 1.12:
+  0% turnAccent con alpha (0.20 * beaconAlpha), ~50% filigreeAccent con alpha 0.10, 100% transparent.
+  (beaconAlpha pulsa suavemente entre 0.36 y 0.82 cada 1200ms ease-in-out reverse; sin animación = 0.64).
+  (pulse pulsa entre 0.88 y 1.14 cada 820ms ease-in-out reverse; sin animación = 1.0).
+
+[CAPA 1 - Estática cacheada (se redibuja solo al cambiar tema, tamaño, rotación o esquinas activas)]
+1. Plato circular (plinth):
+   - Sombra: círculo rgba(0,0,0,0.56), radio = plinthR * 1.02, centro = (cx, cy + s*0.85).
+   - Extrusión 3D: círculo plinthExtrusion, radio = plinthR, centro = (cx, cy + s*0.44).
+   - Cuerpo biselado: linearGradient de (cx - plinthR*0.8, cy - plinthR*0.8) a (cx + plinthR*0.8, cy + plinthR*0.8) con [plinthTop, plinthMid, plinthBottom].
+   - Aro metálico fino: círculo stroke radio = plinthR - s*0.14, lineWidth = max(s*0.14, 1.4), linearGradient diagonal [filigreeBright@0.65, filigreeAccent@0.22, filigreeBright@0.45].
+   - Canal circular (trench): círculo stroke color trenchColor, radio = s*12.1, lineWidth = s*1.05.
+   - Borde ext canal: círculo stroke filigreeAccent@0.20, radio = s*12.62, lineWidth = max(s*0.08, 1).
+   - Borde int canal: círculo stroke rgba(0,0,0,0.35), radio = s*11.58, lineWidth = max(s*0.08, 1).
+   - Decoración del borde exterior según `rimDecorStyle` (sección 5).
+
+2. Cuerpo de estrella de 12 vértices:
+   - Función buildStarPath(cx, cy, outerR, innerR, rotDeg):
+     para i = 0..11, angle = (90 + i * 30 + rotDeg) * PI / 180, r = (i % 2 === 0 ? outerR : innerR).
+   - Sombra de la estrella: buildStarPath(cx, cy + s*0.36, s*13.75, s*7.96, rotDeg), fill rgba(0,0,0,0.45).
+   - Borde biselado (outerPath): buildStarPath(cx, cy, s*13.65, s*7.90, rotDeg), fill linearGradient de (cx-12s, cy-12s) a (cx+12s, cy+12s) con [starRimLight, starRimMid, starRimDark]; stroke filigreeBright@0.32, lineWidth = max(s*0.09, 1.1).
+   - Superficie jugable (innerPath): buildStarPath(cx, cy, s*13.05, s*7.50, rotDeg), fill radialGradient centrado en (cx - 2.4s, cy - 2.8s), radio = 15.2s, con [surfaceLight, surfaceMid, surfaceDeep].
+   - Hacer ctx.clip() a innerPath y dibujar la textura procedural según `patternStyle` (sección 4), luego ctx.restore().
+   - Filigrana doble en innerPath: stroke filigreeBright@0.70, lineWidth = max(s*0.14, 1.5).
+
+3. Medallón hexagonal central:
+   - Hexágono radio = s*7.45, vértices a (120 + i*60 + rotDeg)° (i = 0..5).
+   - Fill centerHexTint@0.22; stroke filigreeAccent@0.48, lineWidth = max(s*0.11, 1.2).
+   - Anillo concéntrico radio s*2.55: stroke filigreeAccent@0.30, lineWidth = max(s*0.08, 1).
+   - Anillo concéntrico radio s*1.15: stroke filigreeBright@0.36, lineWidth = max(s*0.09, 1).
+   - Mini estrella buildStarPath(cx, cy, s*2.45, s*1.15, rotDeg): fill filigreeAccent@0.14; stroke filigreeBright@0.26, lineWidth = max(s*0.07, 0.9).
+   - Ornamento central especial según patternStyle (LAVENDER_LACE, CYBER_PCB, SAKURA_BLOSSOM).
+
+4. Cuñas triangulares de las 6 esquinas:
+   - Para cornerId = 0..5: tipAngle = 90 + cornerId*60 + rotDeg, left = tipAngle - 30, right = tipAngle + 30.
+   - tip en radio s*12.92; left y right en radio s*7.42.
+   - baseAlpha = isActive ? cornerInlayAlphaActive : cornerInlayAlphaInactive.
+   - Fill radialGradient centrado en tip, radio s*7.5: primary@(baseAlpha*1.25) -> primary@(baseAlpha*0.55).
+   - Stroke primary@(isActive ? 0.52 : 0.16), lineWidth = max(s*0.09, 1.1).
+   - Si isActive: gema en tipAngle a radio s*13.78, gemR = s*0.30: círculo base filigreeBright radio gemR*1.25, luego círculo radialGradient desde gemPos - (gemR*0.25, gemR*0.25) radio gemR*1.3 con [highlight, primary, deep] y radio gemR.
+
+5. Red de líneas entre hoyos vecinos:
+   - Stroke grooveLine, lineWidth = max(s*0.085, 1.2), lineCap = "round".
+   - Si dashedLatticeLines === true (PARCHMENT): setLineDash([s*0.30, s*0.24]).
+   - Si patternStyle === "CYBER_PCB": dibujar pasada previa con filigreeAccent@0.14, lineWidth = max(s*0.20, 2.2), lineCap = "round".
+
+6. Los 121 hoyos hundidos:
+   - Labio de luz: círculo holeLipHighlight, radio holeRadius*1.07, centro pos + (r*0.09, r*0.12).
+   - Hueco cóncavo: círculo radio holeRadius, radialGradient centro pos + (r*0.24, r*0.26) radio r*1.20 con [holeRecess, holeInnerShadow].
+   - Si el hoyo pertenece a la casa de una esquina activa: círculo tintado cornerPrimary@0.34, radio holeRadius*0.62.
+
+[CAPA 2 - Dinámica]
+1. Faro dinámico de turno/ganador:
+   - Triángulo igual al de esquina activa para currentTurnCorner (isPrimary = true) y su opuesto (isPrimary = false).
+   - Overlay radial extra: alpha = (isPrimary ? 0.14 : 0.08) * beaconAlpha (*1.25 en punta, *0.45 en base).
+   - Si isPrimary: stroke filigreeBright@(0.55 + 0.40*beaconAlpha) lineWidth = max(s*0.15, 1.2) + gema más grande (gemR = s*0.42) con halo highlight@(0.45*beaconAlpha) radio gemR*2.1.
+2. Rastro de última jugada (`lastMove.path`):
+   - Halo filigreeBright@0.26 lineWidth = s*0.42 round + línea punteada filigreeBright@0.85 lineWidth = s*0.16, dash [s*0.34, s*0.24].
+3. Preview de cadenas de salto (`path.length > 2`):
+   - Líneas punteadas jumpHintColor@0.38, lineWidth = s*0.11, dash [s*0.22, s*0.22].
+4. Destinos válidos:
+   - ringColor = path.length > 2 ? jumpHintColor : stepHintColor.
+   - Glow radial ringColor@0.36 -> transparent, radio marbleRadius * 1.38 * pulse.
+   - Anillo stroke ringColor, radio holeRadius * 0.92, lineWidth = s*0.15.
+   - Punto central blanco@0.85, radio holeRadius * 0.30.
+5. Fichas estáticas (ocultando destino durante animación de vuelo).
+   - Ficha seleccionada: centro = pos - (0, s*0.22), radio = marbleRadius*1.14, shadowCenter = pos + (s*0.16, s*0.36).
+   - Ficha normal: centro = pos, radio = marbleRadius, shadowCenter = pos + (marbleRadius*0.18, marbleRadius*0.26).
+6. Onda de aterrizaje:
+   - Anillo stroke highlight@((1-t)*0.72), radio marbleRadius*(1 + t*1.45), lineWidth = s*0.16*(1 - t*0.6), duración 280ms.
+7. Ficha volando salto a salto:
+   - isJump = hexDistance(start, end) >= 2.
+   - liftFactor = Math.sin(localT * Math.PI).
+   - arcLift = liftFactor * s * (isJump ? 1.32 : 0.52).
+   - liftedPos = groundPos - (0, arcLift).
+   - shadowCenter = groundPos + (s*0.18, s*0.32 + arcLift*0.28).
+   - radius = marbleRadius * (1 + (isJump ? 0.22 : 0.10) * liftFactor).
+   - Línea guía live trail: startPos -> groundPos en filigreeBright@0.45, lineWidth s*0.16.
+
+====================================================================
+3. DATOS EXACTOS DE LOS 15 TEMAS DE TABLERO
+====================================================================
+Cada entrada usa hex o [hex, alpha]. Si `dashedLatticeLines` es true solo en PARCHMENT.
+
+1. IMPERIAL_WALNUT ("Nogal", Clásicos, pattern: WOOD_GRAIN, rim: BRASS_RIVETS, isLight: true, dashed: false)
+   plinth: top #563724, mid #3A2316, bottom #1E110A, extrusion #150B06 | trench: #23140C
+   starRim: light #7D5438, mid #452C1D, dark #23150D
+   surface: light #EBD0A4, mid #D6AE76, deep #B1814A | centerHex: #C29258
+   grain: dark #664428@0.08, light #FFFFFF@0.07 | grooveLine: #664428@0.34
+   hole: recess #533721, innerShadow #311E11, lip #FFFFFF@0.32
+   filigree: accent #E5B460, bright #F8D894 | hints: step #56C58B, jump #F8D894 | inlayAlpha: 0.24 / 0.07
+
+2. OBSIDIAN_JADE ("Obsidiana", Clásicos, pattern: WOOD_GRAIN, rim: BRASS_RIVETS, isLight: false, dashed: false)
+   plinth: top #253437, mid #141E21, bottom #0A0F12, extrusion #05080A | trench: #0C1417
+   starRim: light #3E5954, mid #1C2E2C, dark #0D1717
+   surface: light #233B39, mid #162827, deep #0D191A | centerHex: #1C3633
+   grain: dark #000000@0.16, light #7BE8D8@0.04 | grooveLine: #7AD9C7@0.22
+   hole: recess #0B1415, innerShadow #040809, lip #7CEAD9@0.22
+   filigree: accent #E9BF6A, bright #FFE5A3 | hints: step #5CF2B8, jump #FFDF73 | inlayAlpha: 0.28 / 0.09
+
+3. ROYAL_MARBLE ("Mármol", Clásicos, pattern: WOOD_GRAIN, rim: BRASS_RIVETS, isLight: true, dashed: false)
+   plinth: top #2E3750, mid #1D2438, bottom #111624, extrusion #090C16 | trench: #131929
+   starRim: light #576487, mid #2A334B, dark #161C2C
+   surface: light #F6F1E7, mid #E5DDD0, deep #CBBFA9 | centerHex: #DAD0BE
+   grain: dark #6B5E4E@0.07, light #FFFFFF@0.25 | grooveLine: #6E6254@0.28
+   hole: recess #A89C89, innerShadow #695F50, lip #FFFFFF@0.65
+   filigree: accent #D49A6A, bright #F5C99A | hints: step #1B9E67, jump #E58F0E | inlayAlpha: 0.22 / 0.06
+
+4. IMPERIAL_JADE ("Jade Imperial", Naturales, pattern: JADE_VEINS, rim: BRONZE_RIVETS, isLight: false, dashed: false)
+   plinth: top #6B5237, mid #473422, bottom #291D12, extrusion #19110A | trench: #231910
+   starRim: light #8C6E49, mid #574028, dark #2D2013
+   surface: light #4BA984, mid #2B7A5C, deep #184D39 | centerHex: #3E9472
+   grain: dark #0E3325@0.18, light #A8F0D1@0.16 | grooveLine: #EAD18B@0.36
+   hole: recess #144230, innerShadow #092419, lip #BDF7DF@0.32
+   filigree: accent #D8B568, bright #F3DD9E | hints: step #8CFFD0, jump #FFE580 | inlayAlpha: 0.28 / 0.08
+
+5. LAPIS_LAZULI ("Lapislázuli", Naturales, pattern: LAPIS_PYRITE, rim: BRASS_RIVETS, isLight: false, dashed: false)
+   plinth: top #263B70, mid #16244A, bottom #0B132B, extrusion #060A18 | trench: #0E1836
+   starRim: light #4462AD, mid #1C326B, dark #0D1A3D
+   surface: light #2B59BA, mid #1B3B85, deep #102559 | centerHex: #234AA0
+   grain: dark #091436@0.22, light #F2D479@0.22 | grooveLine: #F0D78C@0.38
+   hole: recess #0E2152, innerShadow #06102E, lip #8AB4FF@0.28
+   filigree: accent #E0C068, bright #F8E3A3 | hints: step #6CF5C7, jump #FFE078 | inlayAlpha: 0.29 / 0.08
+
+6. TERRACOTTA ("Terracota", Naturales, pattern: TERRACOTTA_MATTE, rim: BRONZE_RIVETS, isLight: false, dashed: false)
+   plinth: top #5D3426, mid #3E2118, bottom #24120D, extrusion #170B08 | trench: #2A1610
+   starRim: light #DFC7A9, mid #7D4532, dark #3A1D14
+   surface: light #D97855, mid #BC5A3A, deep #8C3B23 | centerHex: #A84C2F
+   grain: dark #541F10@0.14, light #F5DEC1@0.12 | grooveLine: #F2D8B3@0.42
+   hole: recess #6B2B18, innerShadow #3B150A, lip #F8DFC2@0.34
+   filigree: accent #E6C99E, bright #F8E6C8 | hints: step #73F0B5, jump #FFE485 | inlayAlpha: 0.25 / 0.07
+
+7. AMBER ("Ámbar", Naturales, pattern: AMBER_GLOW, rim: BRASS_RIVETS, isLight: false, dashed: false)
+   plinth: top #693B14, mid #45240B, bottom #241104, extrusion #170A02 | trench: #2C1505
+   starRim: light #FFCA68, mid #9E5515, dark #472105
+   surface: light #F5B64C, mid #D27D20, deep #87420B | centerHex: #B56214
+   grain: dark #5E2804@0.16, light #FFEBB3@0.22 | grooveLine: #5C2B08@0.38
+   hole: recess #6E3308, innerShadow #3A1803, lip #FFE59E@0.44
+   filigree: accent #FFCB69, bright #FFEAAD | hints: step #69F0AE, jump #FFF199 | inlayAlpha: 0.24 / 0.07
+
+8. CYBERPUNK ("Cyberpunk", Temáticos, pattern: CYBER_PCB, rim: SILVER_RIVETS, isLight: false, dashed: false)
+   plinth: top #2D333E, mid #181C22, bottom #0C0E12, extrusion #060709 | trench: #0B0E13
+   starRim: light #4A5568, mid #222833, dark #101319
+   surface: light #232730, mid #161920, deep #0D0F14 | centerHex: #18242B
+   grain: dark #05070A@0.24, light #22D3EE@0.10 | grooveLine: #22E6C8@0.36
+   hole: recess #0B0E14, innerShadow #040609, lip #38F2D6@0.34
+   filigree: accent #22D3EE, bright #80F8E8 | hints: step #39FF88, jump #22D3EE | inlayAlpha: 0.30 / 0.09
+
+9. GALAXY ("Galaxia", Temáticos - DEFAULT, pattern: GALAXY_NEBULA, rim: GALAXY_STARS, isLight: false, dashed: false)
+   plinth: top #25244E, mid #131333, bottom #09091D, extrusion #040410 | trench: #0B0B24
+   starRim: light #5D4696, mid #271E52, dark #100C2B
+   surface: light #382368, mid #1B1545, deep #0D0D29 | centerHex: #4A2166
+   grain: dark #07071A@0.22, light #E07BF7@0.18 | grooveLine: #C4B5FD@0.30
+   hole: recess #0C0A24, innerShadow #050412, lip #E2C4FF@0.30
+   filigree: accent #C084FC, bright #F3D5FF | hints: step #67E8F9, jump #F472B6 | inlayAlpha: 0.30 / 0.09
+
+10. PARCHMENT ("Pergamino", Temáticos, pattern: PARCHMENT_VIGNETTE, rim: BRASS_RIVETS, isLight: true, dashed: true)
+    plinth: top #5C3A24, mid #3F2617, bottom #26150C, extrusion #180C06 | trench: #2E1A0E
+    starRim: light #7D5234, mid #4F311D, dark #29180D
+    surface: light #F2E5C6, mid #E0CA9E, deep #C2A472 | centerHex: #D1B786
+    grain: dark #6E4E2B@0.10, light #FFF7E3@0.22 | grooveLine: #634323@0.50
+    hole: recess #9E7E52, innerShadow #5E4528, lip #FFF6DE@0.55
+    filigree: accent #9C6D38, bright #E0B46C | hints: step #1B8A5A, jump #C86D0A | inlayAlpha: 0.23 / 0.06
+
+11. GLACIER ("Glaciar", Temáticos, pattern: GLACIER_CRYSTAL, rim: SILVER_RIVETS, isLight: true, dashed: false)
+    plinth: top #5D7FA0, mid #3A5878, bottom #1F354D, extrusion #132233 | trench: #28425C
+    starRim: light #9BC2E3, mid #4B7096, dark #243B54
+    surface: light #F7FCFF, mid #D8EFFA, deep #A8D3EA | centerHex: #BFE2F5
+    grain: dark #4B779E@0.10, light #FFFFFF@0.45 | grooveLine: #4B7499@0.34
+    hole: recess #8BB7D4, innerShadow #4C7796, lip #FFFFFF@0.80
+    filigree: accent #5A8BB5, bright #B5DCFA | hints: step #0E9F6E, jump #0284C7 | inlayAlpha: 0.22 / 0.06
+
+12. ROSE_QUARTZ ("Cuarzo Rosa", Girly y Floral, pattern: ROSE_QUARTZ_VEINS, rim: PEARL_RIVETS, isLight: true, dashed: false)
+    plinth: top #CD949E, mid #A36B77, bottom #6E434E, extrusion #472A32 | trench: #7D4D58
+    starRim: light #F3C2C9, mid #BF838F, dark #7A4B56
+    surface: light #FCE8EE, mid #F3C7D5, deep #DF9FB4 | centerHex: #EBB6C7
+    grain: dark #B0687F@0.08, light #FFFFFF@0.45 | grooveLine: #A8637B@0.32
+    hole: recess #C98BA0, innerShadow #8F556B, lip #FFFFFF@0.72
+    filigree: accent #D9949F, bright #FFD8DF | hints: step #1F9D72, jump #D9468F | inlayAlpha: 0.19 / 0.05
+
+13. SAKURA ("Sakura", Girly y Floral, pattern: SAKURA_BLOSSOM, rim: SAKURA_BRANCHES, isLight: true, dashed: false)
+    plinth: top #D8BC8C, mid #B89664, bottom #87683E, extrusion #5C4426 | trench: #997A4E
+    starRim: light #EBCCA0, mid #C29E6D, dark #87673F
+    surface: light #FFF5F7, mid #F9E0E7, deep #EEC1CE | centerHex: #F2CED9
+    grain: dark #D489A0@0.09, light #FFFFFF@0.42 | grooveLine: #B87488@0.30
+    hole: recess #D69FB0, innerShadow #9E6678, lip #FFFFFF@0.75
+    filigree: accent #E58AA7, bright #FFC9DA | hints: step #1E9E6E, jump #E04884 | inlayAlpha: 0.19 / 0.05
+
+14. LAVENDER ("Lavanda", Girly y Floral, pattern: LAVENDER_LACE, rim: PEARL_RIVETS, isLight: true, dashed: false)
+    plinth: top #8C6B9E, mid #674878, bottom #432C52, extrusion #2B1B36 | trench: #4F3461
+    starRim: light #C2A3D4, mid #7B598F, dark #4B325C
+    surface: light #FCF7FF, mid #E8D5F8, deep #F0C9E4 | centerHex: #DCC3F2
+    grain: dark #8D68B0@0.08, light #FFFFFF@0.48 | grooveLine: #7F5C9E@0.30
+    hole: recess #B495CE, innerShadow #765694, lip #FFFFFF@0.76
+    filigree: accent #A77CC9, bright #F0DBFF | hints: step #1A9E74, jump #9333EA | inlayAlpha: 0.20 / 0.05
+
+15. ENCHANTED_GARDEN ("Jardín Encantado", Girly y Floral, pattern: GARDEN_MEADOW, rim: GARDEN_DAISIES, isLight: true, dashed: false)
+    plinth: top #739E83, mid #517A61, bottom #32523F, extrusion #1E3628 | trench: #3E634D
+    starRim: light #A4CCA8, mid #648F73, dark #3B5C47
+    surface: light #F2FCF5, mid #D4F1DF, deep #B1DFC3 | centerHex: #C2E8D0
+    grain: dark #568568@0.08, light #FFFFFF@0.42 | grooveLine: #588267@0.38
+    hole: recess #8DC0A0, innerShadow #4F8062, lip #FFFFFF@0.76
+    filigree: accent #6DA680, bright #DCF7E4 | hints: step #128C5E, jump #D97706 | inlayAlpha: 0.20 / 0.05
+
+====================================================================
+4. TEXTURAS PROCEDURALES (CLIP A innerPath) + ORNAMENTO CENTRAL
+====================================================================
+- WOOD_GRAIN: franjas diagonales cada max(1.05*s, 9), de (cx - 14s, gy) a (cx + 14s, gy + 1.8s), lineWidth = step*0.44, alternando grainDark/grainLight.
+- JADE_VEINS / ROSE_QUARTZ_VEINS: 7 ondas rotadas por rotDeg (offsetY = (i-3)*3.1*s, step 0..8, t = step/4 - 1, lx = t*13.5*s, ly = offsetY + sin(step*1.15 + i*1.4)*1.4*s), stroke round max(s*(par?0.28:0.16), 1.2). Jade: #A7F3D0@0.22 / #6EE7B7@0.14. Cuarzo: #FFFFFF@0.34 / #FFF0F5@0.24. Plus halo radial en center - (3.2s, 3.8s) radio 9.5s blanco@(cuarzo?0.28:0.14) -> transparent.
+- LAPIS_PYRITE: 5 nubes radiales en (cos(i*1.3)*5.2s, sin(i*1.7)*4.8s) radio 5.5s #4273D6@0.22 -> transparent + 46 motas en ángulo áureo (i*137.508 + rotDeg)°, dist = s*(1.2 + ((i*29)%108)/10), radio = max(s*(0.09 + (i%3)*0.055), 1), alternando #FFE58F@0.72 (i%3===0) y #D6AE4D@0.45.
+- TERRACOTTA_MATTE: 6 anillos concéntricos radio i*2.15*s, lineWidth 0.45*s alternando grainDark/grainLight + 32 motas ángulo (i*113 + rotDeg)°, dist = s*(1.5 + ((i*37)%105)/10), radio max(0.16*s, 1.2), alternando #4A190C@0.14 y #F7E2C6@0.12.
+- AMBER_GLOW: círculo radial radio 13*s [#FFE49E@0.34, #FFA938@0.14, #521F03@0.25] + 18 burbujas ángulo (i*149 + rotDeg)°, dist = s*(2.2 + ((i*41)%92)/10), radio s*(0.14 + (i%3)*0.06), #FFF2C2@0.28.
+- CYBER_PCB: 6 trazos (i=0..5, a1=(i*60+rotDeg)°, a2=(i*60+30+rotDeg)°): de radio 3s(a1) -> 6.8s(a1) -> 9.8s(a2), lineWidth max(0.11*s, 1.1), alternando #22D3EE@0.16 y #39FF88@0.13; pad stroke radio 0.24s en pMid (alpha 0.34) y pad fill radio 0.18s en pEnd (alpha 0.30). Ornamento central: círculo stroke #22D3EE@0.34 radio 3.6s + 6 líneas #39FF88@0.32 del radio 1.6s al 3.6s.
+- GALAXY_NEBULA: 3 nebulosas radiales: (-3.6s,-2.4s) radio 8.4s #A855F7@0.36; (+4.2s,+2.6s) radio 7.8s #EC4899@0.28; (+1.4s,-4.6s) radio 6.0s #38BDF8@0.20 + 34 estrellas blancas ángulo (i*137.5+rotDeg)°, dist = s*(1.4 + ((i*31)%108)/10), alpha 0.30 + (i%4)*0.14, radio max(s*(0.07 + (i%3)*0.04), 0.9).
+- PARCHMENT_VIGNETTE: viñeta radial radio 13.4s [transparent, #8C6233@0.12, #543618@0.34] + líneas horizontales cada max(1.4*s, 11) en #6B4C2A@0.06, lineWidth 1.
+- GLACIER_CRYSTAL: 6 facetas (i=0..5, a=(30+i*60+rotDeg)°) líneas del centro a 13.5s, #FFFFFF@0.36, lineWidth max(0.24*s, 1.4) + círculo radio 13s con linearGradient de (-10s,-10s) a (+10s,+10s) [#FFFFFF@0.42, transparent, #7DD3FC@0.18].
+- SAKURA_BLOSSOM: 6 flores de 5 pétalos (miniBlossom: petalR=0.54R, offset=0.50R, centerR=0.30R) en radio 9.8s, ángulo (90+i*60+rotDeg)°, R=0.72s, pétalos #F49AB5@0.34, centro #FFE599@0.45. Ornamento central: miniBlossom en (cx,cy), R=2.15s, pétalos #F397B4@0.24, centro #FCD34D@0.38.
+- LAVENDER_LACE: círculo radio 13s linearGradient (-11s,-11s)->(+11s,+11s) [#FFFFFF@0.35, #E9D5FF@0.22, #FBCFE8@0.28]. Ornamento central: 12 aros cada 30° en radio 3.15s, radio aro 1.45s, alternando #936BB8@0.24 y #FFFFFF@0.48 + anillo exterior radio 4.6s en #936BB8@0.24.
+- GARDEN_MEADOW: círculo radial radio 10.5s [#FFFFFF@0.36, #A7F3D0@0.16, transparent].
+
+====================================================================
+5. DECORACIONES DEL BORDE EXTERIOR (rimDecorStyle)
+====================================================================
+- BRASS_RIVETS / BRONZE_RIVETS / SILVER_RIVETS / PEARL_RIVETS:
+  6 remaches en valles (120 + i*60 + rotDeg)°, dist 13.45s, r = 0.34s.
+  Sombra: rgba(0,0,0,0.42), r*1.15, offset (0, 0.08s).
+  Relleno radialGradient en studPos - (0.3r, 0.3r), radio 1.4r:
+  - BRASS: [filigreeBright, filigreeAccent, #5A3D17]
+  - BRONZE: [#EBD0A0, #9E7742, #473118]
+  - SILVER: [#FFFFFF, #B8C4D4, #475569]
+  - PEARL: [#FFFFFF, #FFF0F5, #D6B4C2]
+- GALAXY_STARS: 18 elementos cada 20° (+rotDeg), dist = s*(13.15 + (i%3)*0.32). Si i%3===0: estrella de 4 puntas #FDF4FF (outer 0.44s, inner 0.28*outer); sino círculo radio max(0.16s, 1.2) alternando #BAE6FD@0.85 y #F5D0FE@0.78.
+- SAKURA_BRANCHES: en los 6 valles (valleyDeg = 120 + i*60 + rotDeg), ramita #704832 de (valleyDeg-11°, 13.45s) -> (valleyDeg, 13.55s) -> (valleyDeg+11°, 13.30s) + miniBlossom en pMid (0.48s, #FFC1D6, centro #FFE082) y en pRight (0.30s, #FFDCE8, centro #FFE599).
+- GARDEN_DAISIES: en los 6 valles, dist 13.45s: 2 hojitas #86C596 (tamaño 0.34s) a valleyDeg±8.5° inclinadas ±40° + miniBlossom blanca (0.46s, #FFFFFF, centro #FACC15).
+
+====================================================================
+6. PALETAS DE FICHAS POR ESQUINA (cornerId)
+====================================================================
+- 0 BOTTOM (Rojo):        primary #E0313F | highlight #FF969D | deep #780B14
+- 1 BOTTOM_LEFT (Violeta):primary #924AE0 | highlight #DAB0FF | deep #441678
+- 2 TOP_LEFT (Verde):     primary #1FA366 | highlight #8BF3BF | deep #0A4F30
+- 3 TOP (Azul):           primary #2476E8 | highlight #91C8FF | deep #0C387A
+- 4 TOP_RIGHT (Ámbar):    primary #EDA216 | highlight #FFE294 | deep #875203
+- 5 BOTTOM_RIGHT (Turq.): primary #16ABB8 | highlight #8EF2FA | deep #08545C
+
+====================================================================
+7. LOS 15 ESTILOS DE FICHA (pieceStyle)
+====================================================================
+Helper común: lerpColor(hexA, hexB, t).
+Antes del cuerpo de cualquier ficha:
+- Si isSelected: halo radial radio r*1.75*pulse [filigreeBright@0.58, transparent] + anillo stroke filigreeBright radio r*1.24, lineWidth max(r*0.20, 1.6).
+- Si !isSelected && subtleTurnGlow: anillo stroke filigreeBright@0.34 radio r*1.15, lineWidth max(r*0.11, 1.1).
+- Sombra en shadowCenter: círculo rgba(0,0,0, style==='dewdrop' ? 0.24 : 0.50) radio r*1.02 + rebote cáustico en shadowCenter+(0.10r, 0.12r), color primary@(style==='dewdrop' ? 0.16 : 0.22), radio r*0.85.
+
+Cuerpo de cada estilo (r = radius):
+1. "cat_eye" (Canicas): esfera radial centro (-0.30r,-0.32r) radio 1.38r [highlight, primary, deep]; arco ojo de gato 15°..145° radio 0.62r stroke highlight@0.40 lineWidth max(0.20r,1.2) cap round; cáustica inferior radial centro (+0.26r,+0.36r) radio 0.62r [highlight@0.60, transparent] dibujada en r*0.92; borde deep@0.55 radio 0.98r stroke 0.08r; brillos blancos en (-0.32r,-0.34r) r=0.24r alpha 0.90 y (-0.10r,-0.52r) r=0.10r alpha 0.52.
+2. "faceted_gem" (Gemas): hexágonos rotados desde -90°, outer = 1.03r, inner = 0.56r. 6 facetas trapezoidales: [highlight, primary, deep, deep@0.95, primary, highlight@0.88]. Mesa central linearGradient de innerVerts[5] a innerVerts[2]: [#FFFFFF@0.65, highlight, primary]. Borde ext filigreeBright@0.78 lineWidth 0.11r; borde int #FFFFFF@0.55 lineWidth 0.06r; punto blanco@0.92 en innerVerts[5] radio 0.16r.
+3. "royal_pawn" (Coronas): aro exterior diagonal [filigreeBright, #8C6226, filigreeBright] radio 1.02r; disco radial (-0.22r,-0.24r) radio 1.15r [highlight, primary, deep] dibujado con r=0.87r; anillo filigreeBright@0.65 radio 0.64r stroke 0.08r; estrella 6 puntas (desde -90°, outer 0.44r, inner 0.20r) fill filigreeBright; punto blanco@0.72 en (-0.05r,-0.05r) r=0.11r.
+4. "cosmic_orb" (Neón): halo radial r*1.25 [highlight@0.65, primary@0.30, transparent]; esfera obsidiana radial (-0.22r,-0.22r) r*1.15 [#282B36, #10131A, #06070B] dibujada con r=0.96r; anillo radio 0.80r doble stroke (primary lineWidth 0.22r + highlight lineWidth 0.09r); núcleo radial r*0.42 [#FFFFFF, highlight, transparent].
+5. "pearl" (Perlas): esfera radial (-0.28r,-0.30r) r*1.38 [#FFFFFF, lerp(white,highlight,0.30), lerp(highlight,primary,0.45), lerp(primary,deep,0.60)] dibujada con r=0.99r; arco iridiscente 10°..165° radio 0.84r lineWidth 0.14r cap round con conicGradient/sweepGradient [#FFD6EC@0.65, #C4F5FF@0.65, #FFF3C4@0.55, highlight@0.70]; borde primary@0.75 r=0.97r stroke 0.10r; glow blanco radial en (-0.28r,-0.30r) r=0.44r [#FFFFFF@0.95, #FFFFFF@0.30, transparent].
+6. "medallion" (Medallones): disco diagonal [lerp(highlight,white,0.45), primary, deep] r=1.01r; placa interior radial (+0.14r,+0.14r) r*1.05 [primary, deep] dibujada con r=0.80r; anillo filigreeBright@0.72 r=0.80r stroke 0.08r; rombo stroke (0,-0.48r)->(+0.36r,0)->(0,+0.48r)->(-0.36r,0) + 4 rayos a 45°+i*90° de 0.30r a 0.56r en lerp(highlight,white,0.55); punto blanco@0.90 r=0.12r.
+7. "rune" (Runas): aura oval radial r*1.24 [primary@0.55, transparent]; piedra ovalada w=1.76r, h=2.02r diagonal [#3A3F4B, #1E222B, #0E1016]; borde interior primary@0.88 stroke 0.12r; glifo vertical (0,-0.62r)->(0,+0.62r), rama sup (0,-0.52r)->(+0.38r,-0.14r)->(0,+0.14r), rama inf (0,-0.18r)->(-0.36r,+0.18r)->(0,+0.46r) con doble pasada: glow primary@0.65 stroke 0.24r y núcleo lerp(highlight,white,0.45) stroke 0.11r (round cap/join).
+8. "pyramid" (Pirámides): rombo R=1.04r, apex = center - (0.08r, 0.08r); 4 triángulos desde apex: (left,top) lerp(highlight,white,0.35), (top,right) highlight, (right,bottom) deep, (bottom,left) primary; contorno deep@0.72 stroke 0.09r; aristas (apex->top y apex->left #FFFFFF@0.62, apex->right highlight@0.55, apex->bottom deep@0.55); destello blanco@0.96 en apex r=0.16r.
+9. "planet" (Planetas): rotar -24° alrededor de center. Mitad trasera del anillo (elipse w=2.26r, h=0.76r, 180°..360°) stroke highlight@0.58 lineWidth 0.17r; esfera planetR=0.78r radial (-0.30p,-0.30p) [highlight, primary, deep]; 2 bandas en el planeta (y=-0.24p #FFFFFF@0.28, y=+0.26p deep@0.38); mitad frontal del anillo (0°..180°) linearGradient horizontal [primary, #FFFFFF, highlight] lineWidth 0.18r; brillo blanco@0.88 en (-0.32p,-0.34p) r=0.20p.
+10. "dewdrop" (Gotas): esfera translúcida radial (-0.15r,-0.15r) r*1.15 [#FFFFFF@0.26, primary@0.42, deep@0.68] dibujada en r=0.98r; arco refractivo 22°..158° radio 0.72r stroke highlight@0.88 lineWidth 0.18r cap round; doble borde primary@0.95 (r=0.96r, w=0.14r) y highlight@0.75 (r=0.90r, w=0.05r); 2 brillos blancos en (-0.34r,-0.34r) r=0.24r alpha 0.96 y (-0.12r,-0.54r) r=0.10r alpha 0.75.
+11. "gear" (Engranajes): 8 dientes (outer 1.05r, inner 0.80r; ángulos base ± 0.22*step y ± 0.14*step), gradiente diagonal [highlight, primary, deep] + contorno deep@0.72 stroke 0.08r; canal deep@0.55 r=0.56r; núcleo metálico diagonal [#F8FAFC, #B4C0D0, #475569] r=0.42r; eje #1E293B r=0.16r.
+12. "flower" (Flores): 5 pétalos circulares cada 72° desde -90°, dist 0.48r, petalR=0.52r, radial (-0.25p,-0.25p) [lerp(highlight,white,0.35), primary, deep] + borde deep@0.40 stroke 0.06r; centro dorado: base #9A6B16 r=0.34r, perla radial [#FFFBEB, #FFE082, #D99B26] r=0.30r, brillo blanco@0.90 en (-0.09r,-0.09r) r=0.09r.
+13. "heart" (Corazones): R=1.04r, topDip=(cx, cy-0.32R), bottomTip=(cx, cy+0.94R), dos curvas bézier cúbicas simétricas con controles (±1.18R, +0.26R) y (±1.06R, -0.98R); fill radial (center - (0.28R, 0.36R), r=1.50R) [lerp(highlight,white,0.30), primary, deep]; stroke deep@0.65 lineWidth 0.09r; arco especular blanco@0.88 (205°..283°) sobre el lóbulo sup-izq; punto blanco@0.72 en (+0.34R,-0.36R) r=0.10r.
+14. "butterfly" (Mariposas): R=1.06r, alas superiores e inferiores simétricas (dir = -1, +1) con curvas bézier:
+    - superior: (0,-0.10R) -> C(dir*0.45R,-1.05R, dir*1.18R,-0.68R, dir*0.86R,+0.04R) -> C(dir*0.52R,+0.16R, dir*0.22R,+0.08R, 0,+0.05R)
+    - inferior: (0,+0.06R) -> C(dir*0.84R,+0.08R, dir*0.78R,+0.95R, dir*0.24R,+0.82R) -> C(dir*0.08R,+0.62R, dir*0.04R,+0.34R, 0,+0.06R)
+    fill radial [lerp(highlight,white,0.28), primary, deep], borde lerp(highlight,white,0.55), punto blanco@0.78 en (dir*0.56R,-0.32R) r=0.14r; cuerpo oval redondeado #1F1721 (w=0.22r, h=1.02r en y=-0.44r); 2 antenas de (±0.04r,-0.42r) a (±0.24r,-0.76r).
+15. "bow" (Moños): R=1.04r, knot = (cx, cy - 0.10R). 2 cintas inferiores (dir=-1,+1): (dir*0.12R, +0.14R)->(dir*0.58R,+0.88R)->(dir*0.26R,+0.74R)->(dir*0.10R,+0.96R)->(0,+0.22R) fill vertical [primary, deep]; 2 lazos abombados: (0,0)->C(dir*0.62R,-0.88R, dir*1.18R,-0.42R, dir*0.96R,+0.16R)->C(dir*0.78R,+0.54R, dir*0.30R,+0.28R, 0,+0.10R) fill radial [lerp(highlight,white,0.32), primary, deep] + pliegue interno deep@0.42; nudo central radial [#FFFFFF@0.85, highlight, primary, deep] en knot+(0,+0.04R) r=0.32r con borde deep@0.65 y brillo blanco@0.94 r=0.10r.
+
+====================================================================
+8. INTERFAZ DE SELECTOR DE APARIENCIA
+====================================================================
+Agrega (o actualiza) el selector en la sección Apariencia con las mismas categorías que Android:
+- Tableros (4 categorías): "Clásicos" (3), "Naturales" (4), "Temáticos" (4), "Girly y Floral" (4), cada uno con una miniatura procedural circular + estrella de 6 puntas.
+- Fichas (2 categorías): "Clásicos y Fantasía" (11) y "Girly y Floral" (4: Flores, Corazones, Mariposas, Moños), cada una con preview real dibujada con pieceRenderer.
+- Al seleccionar cualquiera, actualiza el estado local inmediatamente y guarda `boardTheme` o `pieceStyle` en `users/{uid}` en Firestore si el usuario ha iniciado sesión.
