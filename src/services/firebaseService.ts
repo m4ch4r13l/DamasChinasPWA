@@ -123,6 +123,78 @@ function futureTimestamp(offsetMs: number): Timestamp {
   return Timestamp.fromMillis(Date.now() + offsetMs);
 }
 
+// ---------- STRUCTURED FIRESTORE ERROR DIAGNOSTICS ----------
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  code?: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function logFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): FirestoreErrorInfo {
+  const errObj = error as { code?: string; message?: string } | null;
+  const info: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    code: errObj?.code,
+    operationType,
+    path,
+    authInfo: {
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
+      providerInfo:
+        auth?.currentUser?.providerData?.map((p) => ({
+          providerId: p.providerId,
+          email: p.email,
+        })) ?? [],
+    },
+  };
+  console.error('Firestore Error:', JSON.stringify(info));
+  return info;
+}
+
+export function formatReadableFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string,
+): string {
+  const info = logFirestoreError(error, operationType, path);
+  const isPerm =
+    info.code === 'permission-denied' ||
+    info.error.toLowerCase().includes('missing or insufficient permissions');
+  if (isPerm) {
+    return `Permiso denegado (${operationType} en ${path}). Verifica las reglas de seguridad o App Check de tu base Firestore.`;
+  }
+  return info.error;
+}
+
 // ---------- AUTH ----------
 
 export async function signInWithGoogle(): Promise<User | null> {
@@ -188,13 +260,24 @@ export function subscribeAuthState(cb: (user: User | null) => void): Unsubscribe
 
 // ---------- USER PROFILE & PLAYER DIRECTORY ----------
 
-export async function syncUserOnLogin(user: User, localFallback: UserProfile): Promise<UserProfile> {
+export async function syncUserOnLogin(
+  user: User,
+  localFallback: UserProfile,
+): Promise<{ profile: UserProfile; warning: string | null }> {
   if (!db) throw new Error('Firestore no configurado');
 
+  const userPath = `users/${user.uid}`;
+  const dirPath = `player_directory/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
   const dirRef = doc(db, 'player_directory', user.uid);
+  const warnings: string[] = [];
 
-  const [userSnap, dirSnap] = await Promise.all([getDoc(userRef), getDoc(dirRef)]);
+  let userSnap;
+  try {
+    userSnap = await getDoc(userRef);
+  } catch (err) {
+    throw new Error(formatReadableFirestoreError(err, OperationType.GET, userPath));
+  }
 
   let profile: UserProfile;
   if (userSnap.exists()) {
@@ -213,7 +296,11 @@ export async function syncUserOnLogin(user: User, localFallback: UserProfile): P
       gamesArcane: typeof d.gamesArcane === 'number' ? d.gamesArcane : 0,
       trophiesCount: typeof d.trophiesCount === 'number' ? d.trophiesCount : 0,
     };
-    await updateDoc(userRef, { updatedAt: serverTimestamp() });
+    try {
+      await updateDoc(userRef, { updatedAt: serverTimestamp() });
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, userPath);
+    }
   } else {
     profile = {
       uid: user.uid,
@@ -234,31 +321,42 @@ export async function syncUserOnLogin(user: User, localFallback: UserProfile): P
       eloArcane: DEFAULT_ELO,
       gamesArcane: 0,
     };
-    await setDoc(userRef, {
-      displayName: profile.displayName,
-      avatarId: profile.avatarId,
-      uiTheme: profile.uiTheme,
-      boardTheme: profile.boardTheme,
-      pieceStyle: profile.pieceStyle,
-      cpuDifficulty: profile.cpuDifficulty,
-      animationsEnabled: profile.animationsEnabled,
-      animationSpeed: profile.animationSpeed,
-      soundEnabled: profile.soundEnabled,
-      soundVolumePercent: profile.soundVolumePercent,
-      vibrationEnabled: profile.vibrationEnabled,
-      trophiesCount: 0,
-      eloClassic: DEFAULT_ELO,
-      gamesClassic: 0,
-      eloArcane: DEFAULT_ELO,
-      gamesArcane: 0,
-      updatedAt: serverTimestamp(),
-    });
+    try {
+      await setDoc(userRef, {
+        displayName: profile.displayName,
+        avatarId: profile.avatarId,
+        uiTheme: profile.uiTheme,
+        boardTheme: profile.boardTheme,
+        pieceStyle: profile.pieceStyle,
+        cpuDifficulty: profile.cpuDifficulty,
+        animationsEnabled: profile.animationsEnabled,
+        animationSpeed: profile.animationSpeed,
+        soundEnabled: profile.soundEnabled,
+        soundVolumePercent: profile.soundVolumePercent,
+        vibrationEnabled: profile.vibrationEnabled,
+        trophiesCount: 0,
+        eloClassic: DEFAULT_ELO,
+        gamesClassic: 0,
+        eloArcane: DEFAULT_ELO,
+        gamesArcane: 0,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      warnings.push(formatReadableFirestoreError(err, OperationType.CREATE, userPath));
+    }
   }
 
   // Sync player_directory card with 8-char uppercase friendCode
-  const existingFriendCode = dirSnap.exists()
-    ? (dirSnap.data() as Partial<PlayerDirectoryEntry>).friendCode
-    : undefined;
+  let existingFriendCode: string | undefined;
+  try {
+    const dirSnap = await getDoc(dirRef);
+    existingFriendCode = dirSnap.exists()
+      ? (dirSnap.data() as Partial<PlayerDirectoryEntry>).friendCode
+      : undefined;
+  } catch (err) {
+    warnings.push(formatReadableFirestoreError(err, OperationType.GET, dirPath));
+  }
+
   const friendCode =
     existingFriendCode && existingFriendCode.length === 8
       ? existingFriendCode.toUpperCase()
@@ -277,10 +375,18 @@ export async function syncUserOnLogin(user: User, localFallback: UserProfile): P
     updatedAt: serverTimestamp(),
   };
 
-  await setDoc(dirRef, dirPayload, { merge: true });
-  profile.friendCode = friendCode;
+  try {
+    await setDoc(dirRef, dirPayload, { merge: true });
+    profile.friendCode = friendCode;
+  } catch (err) {
+    if (existingFriendCode) {
+      profile.friendCode = existingFriendCode.toUpperCase();
+    }
+    logFirestoreError(err, OperationType.WRITE, dirPath);
+  }
+
   saveLocalProfile(profile);
-  return profile;
+  return { profile, warning: warnings.length > 0 ? warnings[0] : null };
 }
 
 export async function updateUserProfileFields(
@@ -311,11 +417,18 @@ export function subscribeUserProfile(
   onUpdate: (profile: Partial<UserProfile>) => void,
 ): Unsubscribe {
   if (!db || uid === 'local') return () => {};
-  return onSnapshot(doc(db, 'users', uid), (snap) => {
-    if (snap.exists()) {
-      onUpdate(snap.data() as Partial<UserProfile>);
-    }
-  });
+  const path = `users/${uid}`;
+  return onSnapshot(
+    doc(db, 'users', uid),
+    (snap) => {
+      if (snap.exists()) {
+        onUpdate(snap.data() as Partial<UserProfile>);
+      }
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.GET, path);
+    },
+  );
 }
 
 // ---------- ONLINE ROOMS ----------
@@ -344,23 +457,37 @@ export async function createOnlineRoom(params: {
   blitzSeconds: 10 | 20 | 30;
 }): Promise<OnlineRoom> {
   if (!db) throw new Error('Firestore no configurado');
+  const effectiveUid = auth?.currentUser?.uid ?? params.hostProfile.uid;
+  if (!effectiveUid || effectiveUid === 'local') {
+    throw new Error('Debes iniciar sesión con Google para crear una sala online.');
+  }
+  const hostProfile: UserProfile = {
+    ...params.hostProfile,
+    uid: effectiveUid,
+  };
 
   let roomCode = generateSafeCode(6);
   // Avoid collision
   for (let i = 0; i < 4; i++) {
-    const snap = await getDoc(doc(db, 'online_rooms', roomCode));
-    if (!snap.exists()) break;
-    roomCode = generateSafeCode(6);
+    try {
+      const snap = await getDoc(doc(db, 'online_rooms', roomCode));
+      if (!snap.exists()) break;
+      roomCode = generateSafeCode(6);
+    } catch (err) {
+      throw new Error(
+        formatReadableFirestoreError(err, OperationType.GET, `online_rooms/${roomCode}`),
+      );
+    }
   }
 
   const corners = getCornersForPlayerCount(params.maxPlayers);
   const hostCorner = corners[0];
-  const hostPlayer = buildPlayerEntry(params.hostProfile, hostCorner, params.gameMode);
+  const hostPlayer = buildPlayerEntry(hostProfile, hostCorner, params.gameMode);
 
   const nowMs = Date.now();
   const room: OnlineRoom = {
     roomCode,
-    hostUid: params.hostProfile.uid,
+    hostUid: effectiveUid,
     status: 'waiting',
     isPublic: params.isPublic,
     gameMode: params.gameMode,
@@ -368,7 +495,7 @@ export async function createOnlineRoom(params: {
     blitzSeconds: params.gameMode === 'blitz' ? params.blitzSeconds : undefined,
     maxPlayers: params.maxPlayers,
     players: [hostPlayer],
-    memberUids: [params.hostProfile.uid],
+    memberUids: [effectiveUid],
     boardState: '', // Exact spec: "" while waiting
     currentCornerId: hostCorner,
     moveCount: 0,
@@ -380,74 +507,100 @@ export async function createOnlineRoom(params: {
     arcaneState: null,
     blitzState: null,
     presence: {
-      [params.hostProfile.uid]: { active: true, seenAt: nowMs },
+      [effectiveUid]: { active: true, seenAt: nowMs },
     },
     rematchRoomCode: null,
   };
 
-  await setDoc(doc(db, 'online_rooms', roomCode), {
-    ...room,
-    blitzSeconds: params.gameMode === 'blitz' ? params.blitzSeconds : 0,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-    expiresAt: futureTimestamp(TTL_WAITING_MS),
-  });
+  try {
+    await setDoc(doc(db, 'online_rooms', roomCode), {
+      ...room,
+      blitzSeconds: params.gameMode === 'blitz' ? params.blitzSeconds : 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      expiresAt: futureTimestamp(TTL_WAITING_MS),
+    });
+  } catch (err) {
+    throw new Error(
+      formatReadableFirestoreError(err, OperationType.CREATE, `online_rooms/${roomCode}`),
+    );
+  }
 
   return room;
 }
 
 export async function joinOnlineRoom(roomCodeRaw: string, profile: UserProfile): Promise<OnlineRoom> {
   if (!db) throw new Error('Firestore no configurado');
+  const effectiveUid = auth?.currentUser?.uid ?? profile.uid;
+  if (!effectiveUid || effectiveUid === 'local') {
+    throw new Error('Debes iniciar sesión con Google para unirte a una sala online.');
+  }
+  const safeProfile: UserProfile = { ...profile, uid: effectiveUid };
   const roomCode = roomCodeRaw.trim().toUpperCase();
   const roomRef = doc(db, 'online_rooms', roomCode);
 
-  return runTransaction(db, async (tx) => {
-    const snap = await tx.get(roomRef);
-    if (!snap.exists()) {
-      throw new Error('No se encontró ninguna sala con ese código.');
-    }
-    const room = snap.data() as OnlineRoom;
-    const alreadyIn = room.memberUids.includes(profile.uid);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomRef);
+      if (!snap.exists()) {
+        throw new Error('No se encontró ninguna sala con ese código.');
+      }
+      const room = snap.data() as OnlineRoom;
+      const alreadyIn = room.memberUids.includes(effectiveUid);
 
-    if (alreadyIn) {
+      if (alreadyIn) {
+        tx.update(roomRef, {
+          [`presence.${effectiveUid}`]: { active: true, seenAt: Date.now() },
+          updatedAt: serverTimestamp(),
+        });
+        return room;
+      }
+
+      if (room.status !== 'waiting') {
+        throw new Error('Esta sala ya comenzó o finalizó.');
+      }
+      if (room.players.length >= room.maxPlayers) {
+        throw new Error('La sala está llena.');
+      }
+
+      const corners = getCornersForPlayerCount(room.maxPlayers);
+      const used = new Set(room.players.map((p) => p.cornerId));
+      const freeCorner = corners.find((c) => !used.has(c));
+      if (freeCorner === undefined) {
+        throw new Error('No hay esquinas disponibles.');
+      }
+
+      const nextPlayer = buildPlayerEntry(safeProfile, freeCorner, room.gameMode);
+      const nextPlayers = [...room.players, nextPlayer];
+      const nextMembers = [...room.memberUids, effectiveUid];
+
       tx.update(roomRef, {
-        [`presence.${profile.uid}`]: { active: true, seenAt: Date.now() },
+        players: nextPlayers,
+        memberUids: nextMembers,
+        [`presence.${effectiveUid}`]: { active: true, seenAt: Date.now() },
         updatedAt: serverTimestamp(),
       });
-      return room;
-    }
 
-    if (room.status !== 'waiting') {
-      throw new Error('Esta sala ya comenzó o finalizó.');
-    }
-    if (room.players.length >= room.maxPlayers) {
-      throw new Error('La sala está llena.');
-    }
-
-    const corners = getCornersForPlayerCount(room.maxPlayers);
-    const used = new Set(room.players.map((p) => p.cornerId));
-    const freeCorner = corners.find((c) => !used.has(c));
-    if (freeCorner === undefined) {
-      throw new Error('No hay esquinas disponibles.');
-    }
-
-    const nextPlayer = buildPlayerEntry(profile, freeCorner, room.gameMode);
-    const nextPlayers = [...room.players, nextPlayer];
-    const nextMembers = [...room.memberUids, profile.uid];
-
-    tx.update(roomRef, {
-      players: nextPlayers,
-      memberUids: nextMembers,
-      [`presence.${profile.uid}`]: { active: true, seenAt: Date.now() },
-      updatedAt: serverTimestamp(),
+      return {
+        ...room,
+        players: nextPlayers,
+        memberUids: nextMembers,
+      };
     });
-
-    return {
-      ...room,
-      players: nextPlayers,
-      memberUids: nextMembers,
-    };
-  });
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('No se encontró') ||
+        err.message.includes('ya comenzó') ||
+        err.message.includes('está llena') ||
+        err.message.includes('No hay esquinas'))
+    ) {
+      throw err;
+    }
+    throw new Error(
+      formatReadableFirestoreError(err, OperationType.WRITE, `online_rooms/${roomCode}`),
+    );
+  }
 }
 
 export async function addBotToRoom(roomCode: string): Promise<void> {
@@ -786,7 +939,10 @@ export function subscribePublicRooms(
       });
       onUpdate(rooms);
     },
-    (err) => onError?.(err),
+    (err) => {
+      const message = formatReadableFirestoreError(err, OperationType.LIST, 'online_rooms');
+      onError?.(new Error(message));
+    },
   );
 }
 
@@ -795,9 +951,16 @@ export function subscribeRoom(
   onUpdate: (room: OnlineRoom | null) => void,
 ): Unsubscribe {
   if (!db) return () => {};
-  return onSnapshot(doc(db, 'online_rooms', roomCode), (snap) => {
-    onUpdate(snap.exists() ? (snap.data() as OnlineRoom) : null);
-  });
+  const path = `online_rooms/${roomCode}`;
+  return onSnapshot(
+    doc(db, 'online_rooms', roomCode),
+    (snap) => {
+      onUpdate(snap.exists() ? (snap.data() as OnlineRoom) : null);
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.GET, path);
+    },
+  );
 }
 
 // ---------- ATOMIC IDEMPOTENT ELO SETTLEMENT ----------
@@ -909,14 +1072,21 @@ export function subscribeRoomMessages(
     orderBy('createdAt', 'asc'),
     limit(80),
   );
-  return onSnapshot(q, (snap) => {
-    onUpdate(
-      snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<ChatMessage, 'id'>),
-      })),
-    );
-  });
+  const path = `online_rooms/${roomCode}/messages`;
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ChatMessage, 'id'>),
+        })),
+      );
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.LIST, path);
+    },
+  );
 }
 
 export async function sendRoomMessage(params: {
@@ -966,14 +1136,20 @@ export function subscribeFriendships(
     return () => {};
   }
   const q = query(collection(db, 'friendships'), where('uids', 'array-contains', uid));
-  return onSnapshot(q, (snap) => {
-    onUpdate(
-      snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<FriendshipDoc, 'id'>),
-      })),
-    );
-  });
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<FriendshipDoc, 'id'>),
+        })),
+      );
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.LIST, 'friendships');
+    },
+  );
 }
 
 export async function sendFriendRequest(
@@ -1032,14 +1208,20 @@ export function subscribeIncomingInvites(
     where('status', '==', 'pending'),
     limit(20),
   );
-  return onSnapshot(q, (snap) => {
-    onUpdate(
-      snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<MatchInviteDoc, 'id'>),
-      })),
-    );
-  });
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<MatchInviteDoc, 'id'>),
+        })),
+      );
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.LIST, 'match_invites');
+    },
+  );
 }
 
 export async function sendMatchInvite(params: {
@@ -1081,14 +1263,21 @@ export function subscribeDirectMessages(
     orderBy('createdAt', 'asc'),
     limit(80),
   );
-  return onSnapshot(q, (snap) => {
-    onUpdate(
-      snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<ChatMessage, 'id'>),
-      })),
-    );
-  });
+  const path = `direct_chats/${id}/messages`;
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ChatMessage, 'id'>),
+        })),
+      );
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.LIST, path);
+    },
+  );
 }
 
 export async function sendDirectMessage(params: {

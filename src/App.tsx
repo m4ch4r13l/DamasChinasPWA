@@ -71,9 +71,20 @@ export default function App() {
         setIsSignedIn(true);
         setUserEmail(fbUser.email);
         setAuthError(null);
+        setProfile((prev) => ({
+          ...prev,
+          uid: fbUser.uid,
+          displayName:
+            prev.displayName === 'Jugador' && fbUser.displayName
+              ? fbUser.displayName.slice(0, 18)
+              : prev.displayName,
+        }));
         try {
-          const synced = await syncUserOnLogin(fbUser, loadLocalProfile());
+          const { profile: synced, warning } = await syncUserOnLogin(fbUser, loadLocalProfile());
           setProfile(synced);
+          if (warning) {
+            setAuthError(warning);
+          }
         } catch (err: unknown) {
           setAuthError(err instanceof Error ? err.message : 'Error sincronizando perfil.');
         }

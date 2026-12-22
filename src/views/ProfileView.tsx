@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Copy, Check, LogIn, LogOut, Trophy } from 'lucide-react';
 import { AvatarIcon } from '../components/AvatarIcon';
 import { FirebaseSetupNotice } from '../components/FirebaseSetupNotice';
@@ -36,6 +36,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [nameInput, setNameInput] = useState(profile.displayName);
   const [savedFlag, setSavedFlag] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    setNameInput(profile.displayName);
+  }, [profile.displayName]);
 
   const classicRank = getEloRank(profile.eloClassic);
   const arcaneRank = getEloRank(profile.eloArcane);
