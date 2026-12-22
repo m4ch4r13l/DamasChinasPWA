@@ -183,6 +183,17 @@ export function distanceToGoal(cornerId: CornerId, key: string): number {
   return hexDistance(coord, goalTip);
 }
 
+export function getPiecesInGoalCount(boardState: string, cornerId: CornerId): number {
+  const goalCorner = getOppositeCorner(cornerId);
+  const goalHoles = CORNER_HOLES[goalCorner];
+  const ch = String(cornerId);
+  let count = 0;
+  for (const h of goalHoles) {
+    if (boardState[h.index] === ch) count++;
+  }
+  return count;
+}
+
 export function getProgressPercent(boardState: string, cornerId: CornerId): number {
   const goalCorner = getOppositeCorner(cornerId);
   const goalSet = new Set(CORNER_HOLES[goalCorner].map((h) => h.key));

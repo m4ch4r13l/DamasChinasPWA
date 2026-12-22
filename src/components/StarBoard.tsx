@@ -35,6 +35,7 @@ interface StarBoardProps {
   activeCorners: CornerId[];
   viewerCornerId: CornerId;
   currentCornerId: CornerId;
+  moveCount?: number;
   selectedKey: string | null;
   legalMoves: Map<string, ValidMoveOption>;
   lastMove: LastMoveInfo | null;
@@ -47,14 +48,23 @@ interface StarBoardProps {
   activePowerTargeting: ArcanePowerType | null;
   onHoleClick: (key: string) => void;
   interactive: boolean;
+  canSelectPieces?: boolean;
+  isPreviewSelection?: boolean;
 }
 
 const DEG = Math.PI / 180;
 
-function getHopTimings(speed: AnimationSpeed): { hopDurationMs: number; pauseBetweenHopsMs: number } {
-  if (speed === 'slow') return { hopDurationMs: 310, pauseBetweenHopsMs: 48 };
-  if (speed === 'fast') return { hopDurationMs: 115, pauseBetweenHopsMs: 14 };
-  return { hopDurationMs: 205, pauseBetweenHopsMs: 28 };
+export function getHopTimings(speed: AnimationSpeed): { hopDurationMs: number; pauseBetweenHopsMs: number } {
+  if (speed === 'slow') return { hopDurationMs: 360, pauseBetweenHopsMs: 85 };
+  if (speed === 'fast') return { hopDurationMs: 145, pauseBetweenHopsMs: 28 };
+  return { hopDurationMs: 250, pauseBetweenHopsMs: 55 };
+}
+
+export function getMoveAnimationDurationMs(pathLength: number, speed: AnimationSpeed): number {
+  const hops = Math.max(0, pathLength - 1);
+  if (hops === 0) return 0;
+  const { hopDurationMs, pauseBetweenHopsMs } = getHopTimings(speed);
+  return hops * (hopDurationMs + pauseBetweenHopsMs) + 120;
 }
 
 function easeInOutWave(timeMs: number, periodMs: number, min: number, max: number): number {
@@ -393,6 +403,7 @@ export const StarBoard: React.FC<StarBoardProps> = ({
   activeCorners,
   viewerCornerId,
   currentCornerId,
+  moveCount = 0,
   selectedKey,
   legalMoves,
   lastMove,
@@ -405,6 +416,8 @@ export const StarBoard: React.FC<StarBoardProps> = ({
   activePowerTargeting,
   onHoleClick,
   interactive,
+  canSelectPieces = false,
+  isPreviewSelection = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -442,44 +455,78 @@ export const StarBoard: React.FC<StarBoardProps> = ({
     }
   }, [targetRotDeg, animationsEnabled]);
 
-  // Multi-hop flight animation state & landing ripple
-  const flightRef = useRef<{
+  // FIFO multi-hop flight animation queue & landing ripples
+  interface QueuedFlight {
     sig: string;
     path: string[];
     cornerId: CornerId;
-    startMs: number;
+    startMs: number; // -1 until first rendered frame so elapsed never starts negative
     toKey: string;
-  } | null>(null);
+    boardAfter: string;
+    lastMoveInfo: LastMoveInfo;
+    lastHopLanded: number;
+  }
 
-  const rippleRef = useRef<{
+  interface ActiveRipple {
     key: string;
     highlight: string;
     startMs: number;
-  } | null>(null);
+    durationMs: number;
+    scale: number;
+    alpha: number;
+  }
 
+  const flightQueueRef = useRef<QueuedFlight[]>([]);
+  const ripplesRef = useRef<ActiveRipple[]>([]);
   const lastSeenMoveSigRef = useRef<string>('');
+  const mountedMoveInitRef = useRef<boolean>(false);
 
   useEffect(() => {
-    if (!lastMove || !lastMove.path || lastMove.path.length < 2) return;
-    const sig = `${lastMove.playerSlot}:${lastMove.path.join('>')}`;
-    if (sig === lastSeenMoveSigRef.current) return;
-    lastSeenMoveSigRef.current = sig;
+    const hasPath = Boolean(lastMove && lastMove.path && lastMove.path.length >= 2);
+    const sig = hasPath ? `${moveCount}:${lastMove!.playerSlot}:${lastMove!.path.join('>')}` : '';
 
-    const toKey = lastMove.path[lastMove.path.length - 1];
-    if (!animationsEnabled) {
-      flightRef.current = null;
-      rippleRef.current = null;
+    // On very first mount, record any already-existing move so opening an ongoing room
+    // doesn't replay an old jump unexpectedly.
+    if (!mountedMoveInitRef.current) {
+      mountedMoveInitRef.current = true;
+      lastSeenMoveSigRef.current = sig;
       return;
     }
 
-    flightRef.current = {
+    if (!hasPath || !lastMove) {
+      if (moveCount === 0) {
+        flightQueueRef.current = [];
+        ripplesRef.current = [];
+        lastSeenMoveSigRef.current = '';
+      }
+      return;
+    }
+
+    if (sig === lastSeenMoveSigRef.current) return;
+    lastSeenMoveSigRef.current = sig;
+
+    if (!animationsEnabled) {
+      flightQueueRef.current = [];
+      ripplesRef.current = [];
+      return;
+    }
+
+    const toKey = lastMove.path[lastMove.path.length - 1];
+    // Cap queue to prevent huge backlog if tab was backgrounded
+    if (flightQueueRef.current.length >= 4) {
+      flightQueueRef.current.shift();
+    }
+    flightQueueRef.current.push({
       sig,
-      path: lastMove.path,
+      path: [...lastMove.path],
       cornerId: lastMove.playerSlot,
-      startMs: performance.now(),
+      startMs: -1,
       toKey,
-    };
-  }, [lastMove, animationsEnabled]);
+      boardAfter: boardState,
+      lastMoveInfo: lastMove,
+      lastHopLanded: -1,
+    });
+  }, [lastMove, moveCount, boardState, animationsEnabled]);
 
   // Keep latest props in a ref for smooth 60fps RAF loop without recreating listeners
   const propsRef = useRef({
@@ -496,6 +543,7 @@ export const StarBoard: React.FC<StarBoardProps> = ({
     animationsEnabled,
     animationSpeed,
     activePowerTargeting,
+    isPreviewSelection,
   });
   propsRef.current = {
     boardState,
@@ -511,6 +559,7 @@ export const StarBoard: React.FC<StarBoardProps> = ({
     animationsEnabled,
     animationSpeed,
     activePowerTargeting,
+    isPreviewSelection,
   };
 
   // Resize observer for crisp Retina sizing
@@ -674,20 +723,131 @@ export const StarBoard: React.FC<StarBoardProps> = ({
           drawBeacon(p.currentCornerId, true);
           drawBeacon(getOppositeCorner(p.currentCornerId), false);
 
-          // 2. Last move trail
-          if (p.lastMove?.path && p.lastMove.path.length >= 2) {
+          // Peek active flight first so trail & board state stay synchronized with animation
+          let currentFlight = p.animationsEnabled ? flightQueueRef.current[0] ?? null : null;
+          if (!p.animationsEnabled && flightQueueRef.current.length > 0) {
+            flightQueueRef.current = [];
+            currentFlight = null;
+          }
+
+          let flightDraw: {
+            cx: number;
+            cy: number;
+            shadowX: number;
+            shadowY: number;
+            radius: number;
+            cornerId: CornerId;
+            trailPoints: Array<[number, number]>;
+          } | null = null;
+          let hiddenDestKey: string | null = null;
+          let displayBoardState = p.boardState;
+          let displayLastMove = p.lastMove;
+
+          if (currentFlight && currentFlight.path.length >= 2) {
+            if (currentFlight.startMs < 0) {
+              currentFlight.startMs = nowMs;
+            }
+            const { hopDurationMs, pauseBetweenHopsMs } = getHopTimings(p.animationSpeed);
+            const hopCount = currentFlight.path.length - 1;
+            const segTotal = hopDurationMs + pauseBetweenHopsMs;
+            const elapsed = Math.max(0, nowMs - currentFlight.startMs);
+            const hopIndex = Math.floor(elapsed / segTotal);
+
+            if (hopIndex >= hopCount) {
+              ripplesRef.current.push({
+                key: currentFlight.toKey,
+                highlight: PIECE_PALETTES[currentFlight.cornerId].highlight,
+                startMs: nowMs,
+                durationMs: 360,
+                scale: 1.55,
+                alpha: 0.8,
+              });
+              flightQueueRef.current.shift();
+              currentFlight = flightQueueRef.current[0] ?? null;
+              if (currentFlight) {
+                currentFlight.startMs = nowMs;
+              }
+            }
+          }
+
+          if (currentFlight && currentFlight.path.length >= 2) {
+            if (currentFlight.startMs < 0) {
+              currentFlight.startMs = nowMs;
+            }
+            const { hopDurationMs, pauseBetweenHopsMs } = getHopTimings(p.animationSpeed);
+            const segTotal = hopDurationMs + pauseBetweenHopsMs;
+            const elapsed = Math.max(0, nowMs - currentFlight.startMs);
+            const hopIndex = Math.min(
+              currentFlight.path.length - 2,
+              Math.floor(elapsed / segTotal),
+            );
+            const segElapsed = elapsed - hopIndex * segTotal;
+            const rawT = Math.min(1, Math.max(0, segElapsed / hopDurationMs));
+            const easedT = 0.5 - 0.5 * Math.cos(rawT * Math.PI);
+
+            // Spawn a subtle contact ripple each time the piece touches down on an intermediate hole
+            if (rawT >= 1 && hopIndex > currentFlight.lastHopLanded && hopIndex < currentFlight.path.length - 2) {
+              currentFlight.lastHopLanded = hopIndex;
+              ripplesRef.current.push({
+                key: currentFlight.path[hopIndex + 1],
+                highlight: PIECE_PALETTES[currentFlight.cornerId].highlight,
+                startMs: nowMs,
+                durationMs: 220,
+                scale: 1.05,
+                alpha: 0.52,
+              });
+            }
+
+            displayBoardState = currentFlight.boardAfter;
+            displayLastMove = currentFlight.lastMoveInfo;
+            hiddenDestKey = currentFlight.toKey;
+
+            const fromKey = currentFlight.path[hopIndex];
+            const toKey = currentFlight.path[hopIndex + 1];
+            const fromH = HOLE_BY_KEY.get(fromKey);
+            const toH = HOLE_BY_KEY.get(toKey);
+            if (fromH && toH) {
+              const [sx, sy] = projectPoint(fromH.q, fromH.r, cx, cy, s, rotDeg);
+              const [tx, ty] = projectPoint(toH.q, toH.r, cx, cy, s, rotDeg);
+              const groundX = sx + (tx - sx) * easedT;
+              const groundY = sy + (ty - sy) * easedT;
+              const isJump = hexDistance(parseCoordKey(fromKey), parseCoordKey(toKey)) >= 2;
+              const liftFactor = Math.sin(easedT * Math.PI);
+              const arcLift = liftFactor * s * (isJump ? 1.48 : 0.58);
+
+              const trailPoints: Array<[number, number]> = [];
+              for (let i = 0; i <= hopIndex; i++) {
+                const th = HOLE_BY_KEY.get(currentFlight.path[i]);
+                if (th) trailPoints.push(projectPoint(th.q, th.r, cx, cy, s, rotDeg));
+              }
+              trailPoints.push([groundX, groundY]);
+
+              flightDraw = {
+                cx: groundX,
+                cy: groundY - arcLift,
+                shadowX: groundX + s * 0.2,
+                shadowY: groundY + s * 0.34 + arcLift * 0.3,
+                radius: marbleRadius * (1 + (isJump ? 0.24 : 0.12) * liftFactor),
+                cornerId: currentFlight.cornerId,
+                trailPoints,
+              };
+            }
+          }
+
+          // 2. Last move trail (only when not currently flying, since flying piece renders its live trail)
+          if (!flightDraw && displayLastMove?.path && displayLastMove.path.length >= 2) {
             ctx.save();
             ctx.lineCap = 'round';
             ctx.lineJoin = 'round';
             ctx.beginPath();
-            p.lastMove.path.forEach((k, idx) => {
+            displayLastMove.path.forEach((k, idx) => {
               const h = HOLE_BY_KEY.get(k);
               if (!h) return;
               const [px, py] = projectPoint(h.q, h.r, cx, cy, s, rotDeg);
               if (idx === 0) ctx.moveTo(px, py);
               else ctx.lineTo(px, py);
             });
-            ctx.strokeStyle = rgba(p.theme.filigreeBright, 0.26);
+            ctx.strokeStyle = rgba(p.theme.filigreeBright, 0.24);
             ctx.lineWidth = Math.max(s * 0.42, 3);
             ctx.stroke();
 
@@ -701,7 +861,7 @@ export const StarBoard: React.FC<StarBoardProps> = ({
           // 3. Jump chain preview (path.length > 2)
           if (p.legalMoves.size > 0 && !p.activePowerTargeting) {
             ctx.save();
-            ctx.strokeStyle = rgba(p.theme.jumpHintColor, 0.38);
+            ctx.strokeStyle = rgba(p.theme.jumpHintColor, p.isPreviewSelection ? 0.32 : 0.42);
             ctx.lineWidth = Math.max(s * 0.11, 1);
             ctx.setLineDash([s * 0.22, s * 0.22]);
             ctx.lineCap = 'round';
@@ -839,102 +999,71 @@ export const StarBoard: React.FC<StarBoardProps> = ({
             }
           }
 
-          // 5. Valid destination rings
+          // 5. Valid destination rings (solid on your turn, dashed segmented rings on off-turn strategy preview)
           if (!p.activePowerTargeting) {
+            const previewSpin = p.animationsEnabled ? nowMs * 0.0005 : 0;
             for (const opt of p.legalMoves.values()) {
               const h = HOLE_BY_KEY.get(opt.toKey);
               if (!h) continue;
               const [dx, dy] = projectPoint(h.q, h.r, cx, cy, s, rotDeg);
-              const ringColor = opt.pathKeys.length > 2 ? p.theme.jumpHintColor : p.theme.stepHintColor;
-              const glowR = marbleRadius * 1.38 * pulse;
-              const rg = ctx.createRadialGradient(dx, dy, 0, dx, dy, glowR);
-              rg.addColorStop(0, rgba(ringColor, 0.36));
-              rg.addColorStop(1, rgba(ringColor, 0));
-              ctx.fillStyle = rg;
-              ctx.beginPath();
-              ctx.arc(dx, dy, glowR, 0, Math.PI * 2);
-              ctx.fill();
+              const isJumpMove = opt.isJump || opt.pathKeys.length > 2;
+              const ringColor = isJumpMove ? p.theme.jumpHintColor : p.theme.stepHintColor;
 
-              ctx.strokeStyle = ringColor;
-              ctx.lineWidth = Math.max(s * 0.15, 1.3);
-              ctx.beginPath();
-              ctx.arc(dx, dy, holeRadius * 0.92, 0, Math.PI * 2);
-              ctx.stroke();
+              if (p.isPreviewSelection) {
+                const ringR = holeRadius * 0.94;
+                const circumference = 2 * Math.PI * ringR;
+                const dashLen = circumference / 16;
 
-              ctx.fillStyle = rgba('#FFFFFF', 0.85);
-              ctx.beginPath();
-              ctx.arc(dx, dy, holeRadius * 0.30, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
+                ctx.save();
+                ctx.translate(dx, dy);
 
-          // Check flying piece state
-          let flightDraw: {
-            cx: number;
-            cy: number;
-            shadowX: number;
-            shadowY: number;
-            radius: number;
-            cornerId: CornerId;
-            startX: number;
-            startY: number;
-            groundX: number;
-            groundY: number;
-          } | null = null;
-          let hiddenDestKey: string | null = null;
+                // Subtle translucent wash inside the hole
+                const wash = ctx.createRadialGradient(0, 0, 0, 0, 0, holeRadius * 1.15);
+                wash.addColorStop(0, rgba(ringColor, 0.22));
+                wash.addColorStop(1, rgba(ringColor, 0));
+                ctx.fillStyle = wash;
+                ctx.beginPath();
+                ctx.arc(0, 0, holeRadius * 1.15, 0, Math.PI * 2);
+                ctx.fill();
 
-          const fl = flightRef.current;
-          if (fl && p.animationsEnabled && fl.path.length >= 2) {
-            const { hopDurationMs, pauseBetweenHopsMs } = getHopTimings(p.animationSpeed);
-            const hopCount = fl.path.length - 1;
-            const segTotal = hopDurationMs + pauseBetweenHopsMs;
-            const elapsed = nowMs - fl.startMs;
-            const hopIndex = Math.floor(elapsed / segTotal);
+                // Segmented dashed ring matching strategy preview style
+                ctx.rotate(previewSpin);
+                ctx.strokeStyle = rgba(ringColor, 0.88);
+                ctx.lineWidth = Math.max(s * 0.16, 1.5);
+                ctx.lineCap = 'butt';
+                ctx.setLineDash([dashLen, dashLen]);
+                ctx.beginPath();
+                ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+                ctx.stroke();
 
-            if (hopIndex >= hopCount) {
-              rippleRef.current = {
-                key: fl.toKey,
-                highlight: PIECE_PALETTES[fl.cornerId].highlight,
-                startMs: nowMs,
-              };
-              flightRef.current = null;
-            } else {
-              hiddenDestKey = fl.toKey;
-              const segElapsed = elapsed - hopIndex * segTotal;
-              const localT = Math.min(1, Math.max(0, segElapsed / hopDurationMs));
+                ctx.restore();
+              } else {
+                const glowR = marbleRadius * 1.38 * pulse;
+                const rg = ctx.createRadialGradient(dx, dy, 0, dx, dy, glowR);
+                rg.addColorStop(0, rgba(ringColor, 0.36));
+                rg.addColorStop(1, rgba(ringColor, 0));
+                ctx.fillStyle = rg;
+                ctx.beginPath();
+                ctx.arc(dx, dy, glowR, 0, Math.PI * 2);
+                ctx.fill();
 
-              const fromKey = fl.path[hopIndex];
-              const toKey = fl.path[hopIndex + 1];
-              const fromH = HOLE_BY_KEY.get(fromKey);
-              const toH = HOLE_BY_KEY.get(toKey);
-              if (fromH && toH) {
-                const [sx, sy] = projectPoint(fromH.q, fromH.r, cx, cy, s, rotDeg);
-                const [tx, ty] = projectPoint(toH.q, toH.r, cx, cy, s, rotDeg);
-                const groundX = sx + (tx - sx) * localT;
-                const groundY = sy + (ty - sy) * localT;
-                const isJump = hexDistance(parseCoordKey(fromKey), parseCoordKey(toKey)) >= 2;
-                const liftFactor = Math.sin(localT * Math.PI);
-                const arcLift = liftFactor * s * (isJump ? 1.32 : 0.52);
+                ctx.strokeStyle = ringColor;
+                ctx.lineWidth = Math.max(s * 0.15, 1.3);
+                ctx.beginPath();
+                ctx.arc(dx, dy, holeRadius * 0.92, 0, Math.PI * 2);
+                ctx.stroke();
 
-                flightDraw = {
-                  cx: groundX,
-                  cy: groundY - arcLift,
-                  shadowX: groundX + s * 0.18,
-                  shadowY: groundY + s * 0.32 + arcLift * 0.28,
-                  radius: marbleRadius * (1 + (isJump ? 0.22 : 0.10) * liftFactor),
-                  cornerId: fl.cornerId,
-                  startX: sx,
-                  startY: sy,
-                  groundX,
-                  groundY,
-                };
+                ctx.fillStyle = rgba('#FFFFFF', 0.85);
+                ctx.beginPath();
+                ctx.arc(dx, dy, holeRadius * 0.30, 0, Math.PI * 2);
+                ctx.fill();
               }
             }
           }
 
-          // 6. Static pieces
+          // 6. Static pieces (using board state synchronized with the active flight animation)
           for (const hole of SORTED_HOLES) {
-            const ch = p.boardState[hole.index];
+            const ch = displayBoardState[hole.index];
             if (ch < '0' || ch > '5') continue;
             if (hiddenDestKey && hole.key === hiddenDestKey) continue;
             const owner = Number(ch) as CornerId;
@@ -943,12 +1072,12 @@ export const StarBoard: React.FC<StarBoardProps> = ({
             const subtleTurnGlow = !isSelected && owner === p.currentCornerId && !p.selectedKey;
 
             drawPiece(ctx, {
-              cx: isSelected ? px : px,
+              cx: px,
               cy: isSelected ? py - s * 0.22 : py,
               radius: isSelected ? marbleRadius * 1.14 : marbleRadius,
               palette: PIECE_PALETTES[owner],
               style: p.resolvedPieceStyle,
-              filigreeBright: p.theme.filigreeBright,
+              filigreeBright: p.isPreviewSelection && isSelected ? '#FFFFFF' : p.theme.filigreeBright,
               shadowX: isSelected ? px + s * 0.16 : px + marbleRadius * 0.18,
               shadowY: isSelected ? py + s * 0.36 : py + marbleRadius * 0.26,
               isSelected,
@@ -980,35 +1109,48 @@ export const StarBoard: React.FC<StarBoardProps> = ({
             }
           }
 
-          // 7. Landing ripple (280ms)
-          const rp = rippleRef.current;
-          if (rp) {
-            const elapsed = nowMs - rp.startMs;
-            if (elapsed >= 280) {
-              rippleRef.current = null;
-            } else {
-              const t = elapsed / 280;
+          // 7. Landing ripples (intermediate hop touches + final destination burst)
+          if (ripplesRef.current.length > 0) {
+            const surviving: ActiveRipple[] = [];
+            for (const rp of ripplesRef.current) {
+              const elapsed = nowMs - rp.startMs;
+              if (elapsed >= rp.durationMs) continue;
+              surviving.push(rp);
+              const t = Math.max(0, elapsed / rp.durationMs);
               const h = HOLE_BY_KEY.get(rp.key);
               if (h) {
                 const [rx, ry] = projectPoint(h.q, h.r, cx, cy, s, rotDeg);
-                ctx.strokeStyle = rgba(rp.highlight, (1 - t) * 0.72);
-                ctx.lineWidth = Math.max(s * 0.16 * (1 - t * 0.6), 0.8);
+                ctx.strokeStyle = rgba(rp.highlight, (1 - t) * rp.alpha);
+                ctx.lineWidth = Math.max(s * 0.16 * (1 - t * 0.55), 0.8);
                 ctx.beginPath();
-                ctx.arc(rx, ry, marbleRadius * (1 + t * 1.45), 0, Math.PI * 2);
+                ctx.arc(rx, ry, marbleRadius * (0.95 + t * rp.scale), 0, Math.PI * 2);
                 ctx.stroke();
               }
             }
+            ripplesRef.current = surviving;
           }
 
-          // 8. Flying piece with live trail
+          // 8. Flying piece with live cumulative trail
           if (flightDraw) {
-            ctx.strokeStyle = rgba(p.theme.filigreeBright, 0.45);
-            ctx.lineWidth = Math.max(s * 0.16, 1.4);
-            ctx.lineCap = 'round';
-            ctx.beginPath();
-            ctx.moveTo(flightDraw.startX, flightDraw.startY);
-            ctx.lineTo(flightDraw.groundX, flightDraw.groundY);
-            ctx.stroke();
+            if (flightDraw.trailPoints.length >= 2) {
+              ctx.save();
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              ctx.beginPath();
+              flightDraw.trailPoints.forEach(([tx, ty], idx) => {
+                if (idx === 0) ctx.moveTo(tx, ty);
+                else ctx.lineTo(tx, ty);
+              });
+              ctx.strokeStyle = rgba(p.theme.filigreeBright, 0.26);
+              ctx.lineWidth = Math.max(s * 0.42, 3);
+              ctx.stroke();
+
+              ctx.strokeStyle = rgba(p.theme.filigreeBright, 0.82);
+              ctx.lineWidth = Math.max(s * 0.16, 1.4);
+              ctx.setLineDash([s * 0.32, s * 0.22]);
+              ctx.stroke();
+              ctx.restore();
+            }
 
             drawPiece(ctx, {
               cx: flightDraw.cx,
@@ -1033,9 +1175,11 @@ export const StarBoard: React.FC<StarBoardProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, []);
 
+  const canInteractCanvas = interactive || canSelectPieces;
+
   const handlePointerUp = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (!interactive) return;
+      if (!canInteractCanvas) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
@@ -1060,7 +1204,7 @@ export const StarBoard: React.FC<StarBoardProps> = ({
       }
       if (bestKey) onHoleClick(bestKey);
     },
-    [interactive, onHoleClick],
+    [canInteractCanvas, onHoleClick],
   );
 
   return (
@@ -1071,7 +1215,7 @@ export const StarBoard: React.FC<StarBoardProps> = ({
       <canvas
         ref={canvasRef}
         onPointerUp={handlePointerUp}
-        className={`block w-full h-full ${interactive ? 'cursor-pointer' : 'cursor-default'}`}
+        className={`block w-full h-full ${canInteractCanvas ? 'cursor-pointer' : 'cursor-default'}`}
         aria-label="Tablero de Damas Arcanas"
       />
     </div>

@@ -119,13 +119,22 @@ export function getEloRank(elo: number): EloRankInfo {
   return ELO_RANKS[0];
 }
 
-export const UI_THEMES: Array<{ id: UiThemeId; label: string; accent: string; secondary: string }> = [
-  { id: 'obsidian_neon', label: 'Obsidiana Neón', accent: '#7C3AED', secondary: '#06B6D4' },
-  { id: 'classic_gold', label: 'Oro Clásico', accent: '#D4A853', secondary: '#8B5CF6' },
-  { id: 'royal_navy', label: 'Azul Real', accent: '#2563EB', secondary: '#38BDF8' },
-  { id: 'forest_emerald', label: 'Esmeralda', accent: '#10B981', secondary: '#F5B942' },
-  { id: 'velvet_rose', label: 'Rosa Terciopelo', accent: '#EC4899', secondary: '#A78BFA' },
-  { id: 'light_minimal', label: 'Minimalista', accent: '#6366F1', secondary: '#06B6D4' },
+export const UI_THEMES: Array<{
+  id: UiThemeId;
+  label: string;
+  accent: string;
+  secondary: string;
+  bg: string;
+  surface: string;
+  border: string;
+  themeColor: string;
+}> = [
+  { id: 'obsidian_neon', label: 'Obsidiana Neón', accent: '#7C3AED', secondary: '#06B6D4', bg: '#0B0A10', surface: '#151320', border: '#312B49', themeColor: '#0B0A10' },
+  { id: 'classic_gold', label: 'Oro Clásico', accent: '#D4A853', secondary: '#9F7AEA', bg: '#100D09', surface: '#1A150E', border: '#423522', themeColor: '#100D09' },
+  { id: 'royal_navy', label: 'Azul Real', accent: '#3B82F6', secondary: '#38BDF8', bg: '#0A101E', surface: '#121A2C', border: '#283552', themeColor: '#0A101E' },
+  { id: 'forest_emerald', label: 'Esmeralda', accent: '#10B981', secondary: '#F5B942', bg: '#071310', surface: '#0F1F1B', border: '#214238', themeColor: '#071310' },
+  { id: 'velvet_rose', label: 'Rosa Terciopelo', accent: '#EC4899', secondary: '#A78BFA', bg: '#130910', surface: '#1D101A', border: '#46253E', themeColor: '#130910' },
+  { id: 'light_minimal', label: 'Minimalista', accent: '#4F46E5', secondary: '#0891B2', bg: '#F3F5FA', surface: '#FFFFFF', border: '#CBD5E1', themeColor: '#F3F5FA' },
 ];
 
 export const ARCANE_POWER_META: Record<

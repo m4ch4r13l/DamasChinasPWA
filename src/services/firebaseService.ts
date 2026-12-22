@@ -26,7 +26,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, isFirebaseConfigured } from '../firebase';
-import { createInitialBoardState } from '../game/board';
+import { SORTED_HOLES, createInitialBoardState } from '../game/board';
 import { resolveBoardThemeId } from '../game/boardThemes';
 import { resolvePieceStyleId } from '../game/pieceRenderer';
 import {
@@ -548,6 +548,60 @@ function normalizeRoomDoc(raw: Record<string, unknown>): OnlineRoom {
     };
   }
 
+  // Normalize lastMove so Android moves (which may only store moveHistory indices) animate cleanly
+  let lastMove: OnlineRoom['lastMove'] = null;
+  const rawLastMove = raw.lastMove as Record<string, unknown> | null | undefined;
+  const toCoordKey = (entry: unknown): string | null => {
+    if (typeof entry === 'string' && entry.includes(',')) return entry;
+    if (typeof entry === 'number' && Number.isInteger(entry) && SORTED_HOLES[entry]) {
+      return SORTED_HOLES[entry].key;
+    }
+    return null;
+  };
+  if (rawLastMove && Array.isArray(rawLastMove.path) && rawLastMove.path.length >= 2) {
+    const normalizedPath = rawLastMove.path
+      .map(toCoordKey)
+      .filter((k): k is string => k !== null);
+    if (normalizedPath.length >= 2) {
+      const fromHole = SORTED_HOLES.find((h) => h.key === normalizedPath[0]);
+      const toHole = SORTED_HOLES.find((h) => h.key === normalizedPath[normalizedPath.length - 1]);
+      if (fromHole && toHole) {
+        lastMove = {
+          fromQ: typeof rawLastMove.fromQ === 'number' ? rawLastMove.fromQ : fromHole.q,
+          fromR: typeof rawLastMove.fromR === 'number' ? rawLastMove.fromR : fromHole.r,
+          toQ: typeof rawLastMove.toQ === 'number' ? rawLastMove.toQ : toHole.q,
+          toR: typeof rawLastMove.toR === 'number' ? rawLastMove.toR : toHole.r,
+          playerSlot: (typeof rawLastMove.playerSlot === 'number'
+            ? rawLastMove.playerSlot
+            : derivedCornerId) as CornerId,
+          path: normalizedPath,
+        };
+      }
+    }
+  }
+  if (!lastMove && Array.isArray(raw.moveHistory) && raw.moveHistory.length > 0) {
+    const lastRec = raw.moveHistory[raw.moveHistory.length - 1] as Record<string, unknown> | null;
+    if (lastRec && Array.isArray(lastRec.path) && lastRec.path.length >= 2) {
+      const normalizedPath = lastRec.path
+        .map(toCoordKey)
+        .filter((k): k is string => k !== null);
+      if (normalizedPath.length >= 2) {
+        const fromHole = SORTED_HOLES.find((h) => h.key === normalizedPath[0]);
+        const toHole = SORTED_HOLES.find((h) => h.key === normalizedPath[normalizedPath.length - 1]);
+        if (fromHole && toHole) {
+          lastMove = {
+            fromQ: fromHole.q,
+            fromR: fromHole.r,
+            toQ: toHole.q,
+            toR: toHole.r,
+            playerSlot: (typeof lastRec.p === 'number' ? lastRec.p : derivedCornerId) as CornerId,
+            path: normalizedPath,
+          };
+        }
+      }
+    }
+  }
+
   return {
     ...(raw as unknown as OnlineRoom),
     players,
@@ -558,6 +612,7 @@ function normalizeRoomDoc(raw: Record<string, unknown>): OnlineRoom {
         ? raw.currentTurnUid
         : (activePlayer?.uid ?? ''),
     currentCornerId: derivedCornerId,
+    lastMove,
     winnerCornerId:
       typeof raw.winnerCornerId === 'number'
         ? (raw.winnerCornerId as CornerId)

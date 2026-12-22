@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Volume2, VolumeX, Smartphone, Sparkles } from 'lucide-react';
+import { Check, Volume2, VolumeX, Smartphone, Sparkles, Palette } from 'lucide-react';
 import { BoardThemePreview } from '../components/BoardThemePreview';
 import { PiecePreview } from '../components/PiecePreview';
 import { PWAInstallButton } from '../components/PWAInstallButton';
@@ -32,29 +32,114 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
   const activePieceId = resolvePieceStyleId(profile.pieceStyle);
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 pb-28 pt-6 space-y-5">
+    <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8 pb-28 lg:pb-10 pt-5 sm:pt-7 lg:pt-8 space-y-5">
       <header>
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">Apariencia</h1>
-        <p className="mt-1 text-sm text-[#9490A8]">
-          15 tableros y 15 fichas idénticos a tu app de Android. Los cambios se guardan al instante en tu cuenta.
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-ink">Apariencia</h1>
+        <p className="mt-1 text-sm text-muted">
+          Personaliza el tema de la app, los 15 tableros y las 15 fichas sincronizados con tu app de Android.
         </p>
       </header>
 
+      {/* Real UI Theme Picker — live preview cards */}
+      <section className="rounded-2xl border border-line bg-surface p-5 space-y-4 theme-shadow">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-deep text-accent-bright">
+            <Palette size={18} />
+          </span>
+          <div>
+            <h2 className="font-display text-lg font-bold text-ink">Tema de la interfaz</h2>
+            <p className="text-xs text-muted">
+              Cambia al instante los fondos, tarjetas, botones y acentos de toda la aplicación.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          {UI_THEMES.map((t) => {
+            const active = profile.uiTheme === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => onUpdate({ uiTheme: t.id as UiThemeId })}
+                className={`group flex flex-col gap-2.5 rounded-2xl border p-2.5 text-left transition-all cursor-pointer ${
+                  active
+                    ? 'border-accent ring-2 ring-accent/35 bg-deep'
+                    : 'border-line-subtle bg-elevated hover:border-line'
+                }`}
+              >
+                {/* Mini live UI mockup swatch */}
+                <div
+                  className="relative h-16 w-full overflow-hidden rounded-xl border p-2 flex flex-col justify-between"
+                  style={{ backgroundColor: t.bg, borderColor: t.border }}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span
+                      className="h-2 w-8 rounded-full opacity-90"
+                      style={{ backgroundColor: t.surface }}
+                    />
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: t.secondary }}
+                    />
+                  </div>
+                  <div
+                    className="h-5 w-full rounded-md border flex items-center justify-between px-1.5"
+                    style={{ backgroundColor: t.surface, borderColor: t.border }}
+                  >
+                    <span
+                      className="h-1.5 w-7 rounded-full opacity-35"
+                      style={{ backgroundColor: t.accent }}
+                    />
+                    <span
+                      className="h-2.5 w-6 rounded-sm"
+                      style={{ backgroundColor: t.accent }}
+                    />
+                  </div>
+                  {active && (
+                    <span
+                      className="absolute top-1.5 right-1.5 flex h-5 w-5 items-center justify-center rounded-full shadow"
+                      style={{ backgroundColor: t.accent, color: t.id === 'classic_gold' || t.id === 'forest_emerald' ? '#0B0A10' : '#FFFFFF' }}
+                    >
+                      <Check size={12} strokeWidth={3} />
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-1.5 px-0.5">
+                  <span className="text-xs font-semibold text-ink truncate">{t.label}</span>
+                  <span className="flex items-center gap-1 shrink-0">
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: t.accent }}
+                    />
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: t.secondary }}
+                    />
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Board Themes — 4 exact Android categories */}
-      <section className="rounded-2xl border border-[#342F4C] bg-[#161421] p-5 space-y-5">
+      <section className="rounded-2xl border border-line bg-surface p-5 space-y-5 theme-shadow">
         <div>
-          <h2 className="font-display text-lg font-bold text-white">Tableros</h2>
-          <p className="text-xs text-[#9490A8]">Selecciona uno de los 15 tableros artesanales.</p>
+          <h2 className="font-display text-lg font-bold text-ink">Tableros</h2>
+          <p className="text-xs text-muted">Selecciona uno de los 15 tableros artesanales.</p>
         </div>
 
         {BOARD_CATEGORIES.map((category) => {
           const items = BOARD_THEME_SPECS.filter((t) => t.category === category);
           return (
             <div key={category}>
-              <h3 className="text-xs font-semibold text-[#9490A8] mb-2.5">
+              <h3 className="text-xs font-semibold text-muted mb-2.5">
                 {category} <span className="font-mono-num">({items.length})</span>
               </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5">
                 {items.map((theme) => {
                   const selected = activeBoardId === theme.id;
                   return (
@@ -62,14 +147,14 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
                       key={theme.id}
                       type="button"
                       onClick={() => onUpdate({ boardTheme: theme.id })}
-                      className={`flex flex-col items-center gap-2 rounded-xl border p-3 text-center transition-colors cursor-pointer ${
+                      className={`flex flex-col items-center gap-2 rounded-xl border p-3 text-center transition-all cursor-pointer ${
                         selected
-                          ? 'border-[#7C3AED] bg-[#1F1C2E]'
-                          : 'border-[#262238] bg-[#0B0A10] hover:border-[#342F4C]'
+                          ? 'border-accent bg-deep ring-1 ring-accent/35'
+                          : 'border-line-subtle bg-elevated hover:border-line'
                       }`}
                     >
                       <BoardThemePreview theme={theme} size={62} />
-                      <span className="text-xs font-semibold text-white leading-tight truncate max-w-full">
+                      <span className="text-xs font-semibold text-ink leading-tight truncate max-w-full">
                         {theme.label}
                       </span>
                     </button>
@@ -82,11 +167,11 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
       </section>
 
       {/* Piece Styles — 2 exact Android categories */}
-      <section className="rounded-2xl border border-[#342F4C] bg-[#161421] p-5 space-y-5">
+      <section className="rounded-2xl border border-line bg-surface p-5 space-y-5 theme-shadow">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-lg font-bold text-white">Fichas</h2>
-            <p className="text-xs text-[#9490A8]">15 estilos procedurales sincronizados con Android.</p>
+            <h2 className="font-display text-lg font-bold text-ink">Fichas</h2>
+            <p className="text-xs text-muted">15 estilos procedurales sincronizados con Android.</p>
           </div>
 
           <div className="flex items-center gap-1.5" aria-label="Color de vista previa">
@@ -95,8 +180,8 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
                 key={cid}
                 type="button"
                 onClick={() => setPreviewCorner(cid)}
-                className={`h-6 w-6 rounded-full border transition-transform cursor-pointer ${
-                  previewCorner === cid ? 'scale-110 border-white' : 'border-transparent opacity-75 hover:opacity-100'
+                className={`h-6 w-6 rounded-full border-2 transition-transform cursor-pointer ${
+                  previewCorner === cid ? 'scale-110 border-ink' : 'border-transparent opacity-75 hover:opacity-100'
                 }`}
                 style={{ backgroundColor: CORNER_COLORS[cid].primary }}
                 aria-label={`Ver en ${CORNER_COLORS[cid].name}`}
@@ -110,7 +195,7 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
           const items = PIECE_STYLE_SPECS.filter((p) => p.category === category);
           return (
             <div key={category}>
-              <h3 className="text-xs font-semibold text-[#9490A8] mb-2.5">
+              <h3 className="text-xs font-semibold text-muted mb-2.5">
                 {category} <span className="font-mono-num">({items.length})</span>
               </h3>
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
@@ -121,14 +206,14 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
                       key={piece.id}
                       type="button"
                       onClick={() => onUpdate({ pieceStyle: piece.id })}
-                      className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 text-center transition-colors cursor-pointer ${
+                      className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 text-center transition-all cursor-pointer ${
                         selected
-                          ? 'border-[#7C3AED] bg-[#1F1C2E]'
-                          : 'border-[#262238] bg-[#0B0A10] hover:border-[#342F4C]'
+                          ? 'border-accent bg-deep ring-1 ring-accent/35'
+                          : 'border-line-subtle bg-elevated hover:border-line'
                       }`}
                     >
                       <PiecePreview styleId={piece.id} cornerId={previewCorner} size={46} />
-                      <span className="text-xs font-semibold text-white truncate max-w-full">
+                      <span className="text-xs font-semibold text-ink truncate max-w-full">
                         {piece.label}
                       </span>
                     </button>
@@ -140,45 +225,17 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
         })}
       </section>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* UI accent */}
-        <section className="rounded-2xl border border-[#342F4C] bg-[#161421] p-5">
-          <h2 className="font-display text-base font-bold text-white">Acento de interfaz</h2>
-          <div className="mt-3 space-y-2">
-            {UI_THEMES.map((t) => {
-              const active = profile.uiTheme === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => onUpdate({ uiTheme: t.id as UiThemeId })}
-                  className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-3 transition-colors cursor-pointer ${
-                    active
-                      ? 'border-[#7C3AED] bg-[#1F1C2E]'
-                      : 'border-[#262238] bg-[#0B0A10] hover:border-[#342F4C]'
-                  }`}
-                >
-                  <span className="text-sm font-medium text-white">{t.label}</span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="h-4 w-4 rounded-full" style={{ backgroundColor: t.accent }} />
-                    <span className="h-4 w-4 rounded-full" style={{ backgroundColor: t.secondary }} />
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Sound, vibration, animations */}
-        <section className="rounded-2xl border border-[#342F4C] bg-[#161421] p-5 space-y-4">
-          <h2 className="font-display text-base font-bold text-white">Audio y movimiento</h2>
+        <section className="lg:col-span-7 rounded-2xl border border-line bg-surface p-5 space-y-4 theme-shadow">
+          <h2 className="font-display text-base font-bold text-ink">Audio y movimiento</h2>
 
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-sm text-white">
+          <div className="flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2 text-sm text-ink">
               {profile.soundEnabled ? (
-                <Volume2 size={16} className="text-[#9D6BFF]" />
+                <Volume2 size={16} className="text-accent-bright" />
               ) : (
-                <VolumeX size={16} className="text-[#9490A8]" />
+                <VolumeX size={16} className="text-muted" />
               )}
               Sonidos
             </span>
@@ -187,8 +244,8 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
               onClick={() => onUpdate({ soundEnabled: !profile.soundEnabled })}
               className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
                 profile.soundEnabled
-                  ? 'border-[#7C3AED] bg-[#7C3AED] text-white'
-                  : 'border-[#342F4C] bg-[#0B0A10] text-[#9490A8]'
+                  ? 'border-accent bg-accent text-accent-fg'
+                  : 'border-line bg-elevated text-muted'
               }`}
             >
               {profile.soundEnabled ? 'Activo' : 'Silencio'}
@@ -197,7 +254,7 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
 
           {profile.soundEnabled && (
             <div>
-              <div className="flex justify-between text-xs text-[#9490A8] mb-1.5">
+              <div className="flex justify-between text-xs text-muted mb-1.5">
                 <span>Volumen</span>
                 <span className="font-mono-num">{profile.soundVolumePercent}%</span>
               </div>
@@ -207,14 +264,15 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
                 max={100}
                 value={profile.soundVolumePercent}
                 onChange={(e) => onUpdate({ soundVolumePercent: Number(e.target.value) })}
-                className="w-full accent-[#7C3AED]"
+                className="w-full"
+                style={{ accentColor: 'var(--accent-primary)' }}
               />
             </div>
           )}
 
-          <div className="flex items-center justify-between border-t border-[#262238] pt-3">
-            <span className="inline-flex items-center gap-2 text-sm text-white">
-              <Smartphone size={16} className="text-[#06B6D4]" />
+          <div className="flex items-center justify-between gap-3 border-t border-line-subtle pt-3">
+            <span className="inline-flex items-center gap-2 text-sm text-ink">
+              <Smartphone size={16} className="text-secondary" />
               Vibración háptica
             </span>
             <button
@@ -222,17 +280,17 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
               onClick={() => onUpdate({ vibrationEnabled: !profile.vibrationEnabled })}
               className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
                 profile.vibrationEnabled
-                  ? 'border-[#06B6D4] bg-[#06B6D4] text-[#0B0A10]'
-                  : 'border-[#342F4C] bg-[#0B0A10] text-[#9490A8]'
+                  ? 'border-secondary bg-secondary text-secondary-fg'
+                  : 'border-line bg-elevated text-muted'
               }`}
             >
               {profile.vibrationEnabled ? 'Activa' : 'Inactiva'}
             </button>
           </div>
 
-          <div className="flex items-center justify-between border-t border-[#262238] pt-3">
-            <span className="inline-flex items-center gap-2 text-sm text-white">
-              <Sparkles size={16} className="text-[#9D6BFF]" />
+          <div className="flex items-center justify-between gap-3 border-t border-line-subtle pt-3">
+            <span className="inline-flex items-center gap-2 text-sm text-ink">
+              <Sparkles size={16} className="text-accent-bright" />
               Animaciones
             </span>
             <button
@@ -240,8 +298,8 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
               onClick={() => onUpdate({ animationsEnabled: !profile.animationsEnabled })}
               className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
                 profile.animationsEnabled
-                  ? 'border-[#7C3AED] bg-[#7C3AED] text-white'
-                  : 'border-[#342F4C] bg-[#0B0A10] text-[#9490A8]'
+                  ? 'border-accent bg-accent text-accent-fg'
+                  : 'border-line bg-elevated text-muted'
               }`}
             >
               {profile.animationsEnabled ? 'Activas' : 'Desactivadas'}
@@ -263,8 +321,8 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
                   onClick={() => onUpdate({ animationSpeed: id as AnimationSpeed })}
                   className={`rounded-lg border py-2 text-xs font-semibold cursor-pointer ${
                     profile.animationSpeed === id
-                      ? 'border-[#7C3AED] bg-[#1F1C2E] text-white'
-                      : 'border-[#262238] bg-[#0B0A10] text-[#9490A8]'
+                      ? 'border-accent bg-deep text-ink'
+                      : 'border-line-subtle bg-elevated text-muted hover:text-ink'
                   }`}
                 >
                   {label}
@@ -273,18 +331,18 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({ profile, onUpdat
             </div>
           )}
         </section>
-      </div>
 
-      {/* PWA install section */}
-      <section className="rounded-2xl border border-[#342F4C] bg-[#161421] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="font-display text-base font-bold text-white">Instalar Damas Arcanas</h2>
-          <p className="mt-0.5 text-xs text-[#9490A8]">
-            Úsala como app nativa en pantalla completa desde iPhone (Safari), Android o PC.
-          </p>
-        </div>
-        <PWAInstallButton />
-      </section>
+        {/* PWA install section */}
+        <section className="lg:col-span-5 rounded-2xl border border-line bg-surface p-5 flex flex-col justify-between gap-4 theme-shadow">
+          <div>
+            <h2 className="font-display text-base font-bold text-ink">Instalar Damas Arcanas</h2>
+            <p className="mt-1 text-xs leading-relaxed text-muted">
+              Úsala como app nativa en pantalla completa desde iPhone (Safari), Android o escritorio.
+            </p>
+          </div>
+          <PWAInstallButton />
+        </section>
+      </div>
     </div>
   );
 };

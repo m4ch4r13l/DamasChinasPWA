@@ -43,7 +43,6 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
 
   const isHost = room.hostUid === profile.uid;
   const acceptedFriends = friendships.filter((f) => f.status === 'accepted');
-
   const isMember = room.memberUids.includes(profile.uid);
 
   useEffect(() => {
@@ -110,23 +109,29 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
   };
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 pb-16 pt-5 sm:pt-7">
+    <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8 pb-16 pt-5 sm:pt-7 lg:pt-8">
       <header className="flex items-center justify-between gap-4 mb-5">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={handleLeave}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#342F4C] bg-[#161421] text-white hover:border-[#EF4444] cursor-pointer"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-ink hover:border-danger hover:text-danger cursor-pointer"
             aria-label="Salir de la sala"
           >
             <ArrowLeft size={18} />
           </button>
-          <div>
-            <h1 className="font-display text-xl font-extrabold text-white">Sala en espera</h1>
-            <p className="text-xs text-[#9490A8]">
+          <div className="min-w-0">
+            <h1 className="font-display text-xl sm:text-2xl font-extrabold text-ink truncate">
+              Sala en espera
+            </h1>
+            <p className="text-xs text-muted truncate">
               {room.isPublic ? 'Pública (Elo)' : 'Privada'}
               <span aria-hidden="true"> · </span>
-              {room.gameMode === 'classic' ? 'Clásico' : room.gameMode === 'blitz' ? `Blitz ${room.blitzSeconds ?? 20}s` : 'Arcano'}
+              {room.gameMode === 'classic'
+                ? 'Clásico'
+                : room.gameMode === 'blitz'
+                  ? `Relámpago ${room.blitzSeconds ?? 20}s`
+                  : 'Arcano'}
             </p>
           </div>
         </div>
@@ -134,35 +139,35 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-2 rounded-xl border border-[#342F4C] bg-[#161421] hover:border-[#06B6D4] px-3.5 py-2 cursor-pointer"
+          className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-line bg-surface hover:border-secondary px-3.5 py-2 cursor-pointer theme-shadow"
         >
-          <span className="font-mono-num text-base font-bold tracking-widest text-white">
+          <span className="font-mono-num text-base font-bold tracking-widest text-ink">
             {room.roomCode}
           </span>
-          {copied ? <Check size={15} className="text-[#10B981]" /> : <Copy size={15} className="text-[#9490A8]" />}
+          {copied ? <Check size={15} className="text-success" /> : <Copy size={15} className="text-muted" />}
         </button>
       </header>
 
       {error && (
-        <div className="mb-4 rounded-xl border border-[#EF4444]/40 bg-[#331822] px-4 py-3 text-xs text-white">
+        <div className="mb-4 rounded-xl border border-danger/40 bg-danger-bg px-4 py-3 text-xs text-danger-ink">
           {error}
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* Players list */}
-        <section className="lg:col-span-7 rounded-2xl border border-[#342F4C] bg-[#161421] p-5 flex flex-col">
+        <section className="lg:col-span-7 rounded-2xl border border-line bg-surface p-5 flex flex-col theme-shadow">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="font-display text-base font-bold text-white">
-              Jugadores <span className="font-mono-num text-[#9490A8]">{room.players.length}/{room.maxPlayers}</span>
+            <h2 className="font-display text-base font-bold text-ink">
+              Jugadores <span className="font-mono-num text-muted">{room.players.length}/{room.maxPlayers}</span>
             </h2>
             {isHost && room.players.length < room.maxPlayers && (
               <button
                 type="button"
                 onClick={() => addBotToRoom(room.roomCode)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#342F4C] bg-[#1D1A2B] hover:border-[#06B6D4] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated hover:border-secondary px-3 py-1.5 text-xs font-semibold text-ink cursor-pointer"
               >
-                <Bot size={14} className="text-[#06B6D4]" />
+                <Bot size={14} className="text-secondary" />
                 <span>Añadir CPU</span>
               </button>
             )}
@@ -176,28 +181,28 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
               return (
                 <div
                   key={p.uid}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-[#262238] bg-[#1D1A2B] px-3.5 py-3"
+                  className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-elevated px-3.5 py-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border"
-                      style={{ borderColor: col.primary, backgroundColor: '#161421' }}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-2 bg-surface"
+                      style={{ borderColor: col.primary }}
                     >
                       {isBot ? (
-                        <Bot size={17} style={{ color: col.glow }} />
+                        <Bot size={17} style={{ color: col.primary }} />
                       ) : (
-                        <AvatarIcon avatarId={p.avatarId ?? 'moon'} size={17} className="text-white" />
+                        <AvatarIcon avatarId={p.avatarId ?? 'moon'} size={17} className="text-ink" />
                       )}
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-white truncate">{p.name}</span>
+                        <span className="text-sm font-semibold text-ink truncate">{p.name}</span>
                         {p.uid === room.hostUid && (
-                          <span className="text-[11px] text-[#9D6BFF]">Anfitrión</span>
+                          <span className="text-[11px] font-semibold text-accent-bright">Anfitrión</span>
                         )}
                       </div>
-                      <div className="text-xs text-[#9490A8]">
-                        <span style={{ color: col.glow }}>{col.name}</span>
+                      <div className="text-xs text-muted">
+                        <span style={{ color: col.primary }} className="font-semibold">{col.name}</span>
                         {!isBot && typeof p.elo === 'number' && (
                           <>
                             <span aria-hidden="true"> · </span>
@@ -205,7 +210,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
                           </>
                         )}
                         <span aria-hidden="true"> · </span>
-                        <span className={active ? 'text-[#10B981]' : 'text-[#9490A8]'}>
+                        <span className={active ? 'text-success font-medium' : 'text-muted'}>
                           {active ? 'Conectado' : 'Ausente'}
                         </span>
                       </div>
@@ -216,7 +221,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
                     <button
                       type="button"
                       onClick={() => removeBotFromRoom(room.roomCode, p.uid)}
-                      className="rounded-lg p-2 text-[#9490A8] hover:bg-[#331822] hover:text-[#EF4444] cursor-pointer"
+                      className="rounded-lg p-2 text-muted hover:bg-danger-bg hover:text-danger cursor-pointer"
                       aria-label="Quitar CPU"
                     >
                       <Trash2 size={15} />
@@ -228,8 +233,8 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
           </div>
 
           {acceptedFriends.length > 0 && room.players.length < room.maxPlayers && (
-            <div className="mt-5 border-t border-[#262238] pt-4">
-              <p className="text-xs font-medium text-[#9490A8] mb-2">Invitar amigos</p>
+            <div className="mt-5 border-t border-line-subtle pt-4">
+              <p className="text-xs font-medium text-muted mb-2">Invitar amigos</p>
               <div className="flex flex-wrap gap-2">
                 {acceptedFriends.map((f) => {
                   const peerUid = f.memberUids.find((u) => u !== profile.uid) ?? '';
@@ -242,9 +247,9 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
                       type="button"
                       disabled={sent}
                       onClick={() => handleInviteFriend(peerUid)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#342F4C] bg-[#0B0A10] hover:border-[#7C3AED] disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated hover:border-accent disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-ink cursor-pointer"
                     >
-                      <UserPlus size={13} className="text-[#06B6D4]" />
+                      <UserPlus size={13} className="text-secondary" />
                       <span>{sent ? `Invitado (${peer?.name})` : peer?.name ?? 'Amigo'}</span>
                     </button>
                   );
@@ -253,19 +258,19 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
             </div>
           )}
 
-          <div className="mt-5 pt-4 border-t border-[#262238]">
+          <div className="mt-5 pt-4 border-t border-line-subtle">
             {isHost ? (
               <button
                 type="button"
                 disabled={busy || room.players.length < 2}
                 onClick={handleStart}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#7C3AED] hover:bg-[#9D6BFF] disabled:opacity-45 py-3 text-sm font-semibold text-white cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-accent hover:bg-accent-bright disabled:opacity-45 py-3 text-sm font-semibold text-accent-fg accent-shadow cursor-pointer"
               >
                 <Play size={16} />
                 <span>{room.players.length < 2 ? 'Esperando al menos 2 jugadores' : 'Iniciar partida'}</span>
               </button>
             ) : (
-              <p className="text-center text-xs text-[#9490A8]">
+              <p className="text-center text-xs text-muted">
                 Esperando a que el anfitrión inicie la partida...
               </p>
             )}
@@ -273,23 +278,23 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
         </section>
 
         {/* Room chat */}
-        <section className="lg:col-span-5 rounded-2xl border border-[#342F4C] bg-[#161421] p-5 flex flex-col min-h-[320px]">
-          <h2 className="font-display text-base font-bold text-white mb-3">Chat de sala</h2>
-          <div className="flex-1 overflow-y-auto space-y-2 max-h-[300px] pr-1">
+        <section className="lg:col-span-5 rounded-2xl border border-line bg-surface p-5 flex flex-col min-h-[340px] lg:min-h-[420px] theme-shadow">
+          <h2 className="font-display text-base font-bold text-ink mb-3">Chat de sala</h2>
+          <div className="flex-1 overflow-y-auto space-y-2 max-h-[320px] pr-1">
             {messages.length === 0 ? (
-              <p className="text-xs text-[#9490A8] py-8 text-center">Saluda a tus rivales.</p>
+              <p className="text-xs text-muted py-8 text-center">Saluda a tus rivales.</p>
             ) : (
               messages.map((m) => (
                 <div
                   key={m.id}
                   className={`rounded-xl border px-3 py-2 text-xs ${
                     m.senderUid === profile.uid
-                      ? 'border-[#7C3AED]/40 bg-[#1F1C2E] ml-6'
-                      : 'border-[#262238] bg-[#0B0A10] mr-6'
+                      ? 'border-accent/40 bg-deep ml-6'
+                      : 'border-line-subtle bg-elevated mr-6'
                   }`}
                 >
-                  <div className="font-semibold text-white">{m.senderName}</div>
-                  <div className="mt-0.5 text-[#9490A8] break-words">{m.text}</div>
+                  <div className="font-semibold text-ink">{m.senderName}</div>
+                  <div className="mt-0.5 text-muted break-words">{m.text}</div>
                 </div>
               ))
             )}
@@ -301,11 +306,11 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
               value={chatText}
               onChange={(e) => setChatText(e.target.value)}
               placeholder="Escribe un mensaje..."
-              className="flex-1 rounded-xl border border-[#342F4C] bg-[#0B0A10] px-3.5 py-2 text-xs text-white placeholder-[#9490A8] focus:border-[#7C3AED] focus:outline-none"
+              className="flex-1 rounded-xl border border-line bg-elevated px-3.5 py-2 text-xs text-ink placeholder-muted focus:border-accent focus:outline-none"
             />
             <button
               type="submit"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#7C3AED] hover:bg-[#9D6BFF] text-white cursor-pointer"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent hover:bg-accent-bright text-accent-fg cursor-pointer"
               aria-label="Enviar"
             >
               <Send size={15} />

@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Gamepad2, Palette, User, Users } from 'lucide-react';
+import { Gamepad2, Globe, Palette, User, Users } from 'lucide-react';
+import { AvatarIcon } from './components/AvatarIcon';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { isFirebaseConfigured } from './firebase';
-import { PRESENCE_HEARTBEAT_MS } from './game/constants';
+import { PRESENCE_HEARTBEAT_MS, UI_THEMES } from './game/constants';
 import {
   checkGoogleRedirectResult,
   heartbeatRoomPresence,
@@ -57,9 +59,14 @@ export default function App() {
   const [localConfig, setLocalConfig] = useState<LocalGameConfig | null>(null);
   const skipPresenceCleanupForRef = useRef<string | null>(null);
 
-  // Sync UI theme attribute on documentElement
+  // Sync UI theme attribute and browser chrome theme-color meta tag
   useEffect(() => {
     document.documentElement.setAttribute('data-ui-theme', profile.uiTheme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    const themeInfo = UI_THEMES.find((t) => t.id === profile.uiTheme);
+    if (meta && themeInfo) {
+      meta.setAttribute('content', themeInfo.themeColor);
+    }
   }, [profile.uiTheme]);
 
   // Handle Google Redirect result (key for iPhone Safari PWA) + Auth state listener
@@ -286,104 +293,223 @@ export default function App() {
     });
   }, []);
 
-  const showBottomNav = screen === 'tabs';
+  const showMobileBottomNav = screen === 'tabs';
+  const showDesktopSidebar = screen !== 'game';
   const pendingSocialCount =
     friendships.filter((f) => f.status === 'pending' && f.requesterUid !== profile.uid).length +
     incomingInvites.length;
 
+  const navItems = [
+    { id: 'play', label: 'Jugar', icon: Gamepad2 },
+    { id: 'social', label: 'Social', icon: Users },
+    { id: 'appearance', label: 'Apariencia', icon: Palette },
+    { id: 'profile', label: 'Perfil', icon: User },
+  ] as const;
+
   return (
-    <div className="min-h-dvh bg-[#0B0A10] text-white pt-safe pl-safe pr-safe">
+    <div className="min-h-dvh bg-app text-ink pt-safe pl-safe pr-safe flex flex-col lg:flex-row">
       <OfflineIndicator />
 
-      {screen === 'tabs' && activeTab === 'play' && (
-        <HomeView
-          profile={profile}
-          isSignedIn={isSignedIn}
-          onEnterOnline={() => setScreen('lobby')}
-          onStartLocalGame={handleStartLocalGame}
-          onOpenProfile={() => setActiveTab('profile')}
-        />
+      {/* Desktop Left Navigation Sidebar */}
+      {showDesktopSidebar && (
+        <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-dvh border-r border-line-subtle bg-nav backdrop-blur-md p-4">
+          <button
+            type="button"
+            onClick={() => {
+              setScreen('tabs');
+              setActiveTab('play');
+            }}
+            className="flex items-center gap-3 rounded-xl px-2 py-2 text-left hover:bg-elevated/70 transition-colors cursor-pointer"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line bg-surface">
+              <svg viewBox="0 0 36 36" className="h-6 w-6" aria-hidden="true">
+                <polygon
+                  points="18,4 30,25 6,25"
+                  fill="none"
+                  stroke="var(--accent-bright)"
+                  strokeWidth="2.4"
+                  strokeLinejoin="round"
+                />
+                <polygon
+                  points="18,32 30,11 6,11"
+                  fill="none"
+                  stroke="var(--accent-secondary)"
+                  strokeWidth="2.4"
+                  strokeLinejoin="round"
+                />
+                <circle cx="18" cy="18" r="3.4" fill="var(--text-primary)" opacity="0.92" />
+              </svg>
+            </div>
+            <div className="min-w-0">
+              <div className="font-display text-lg font-extrabold tracking-tight text-ink truncate leading-tight">
+                Damas Arcanas
+              </div>
+              <div className="text-[11px] text-muted truncate">Escritorio · Online</div>
+            </div>
+          </button>
+
+          <nav aria-label="Navegación de escritorio" className="mt-6 space-y-1.5 flex-1">
+            {navItems.map(({ id, label, icon: Icon }) => {
+              const active = screen === 'tabs' && activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setScreen('tabs');
+                    setActiveTab(id);
+                  }}
+                  className={`relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-accent text-accent-fg accent-shadow'
+                      : 'text-muted hover:bg-elevated hover:text-ink'
+                  }`}
+                >
+                  <Icon size={18} />
+                  <span>{label}</span>
+                  {id === 'social' && pendingSocialCount > 0 && (
+                    <span
+                      className={`ml-auto flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 font-mono-num text-[11px] font-bold ${
+                        active
+                          ? 'bg-surface text-ink'
+                          : 'bg-secondary text-secondary-fg'
+                      }`}
+                    >
+                      {pendingSocialCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            <div className="pt-4 mt-4 border-t border-line-subtle">
+              <button
+                type="button"
+                onClick={() => setScreen('lobby')}
+                className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
+                  screen === 'lobby' || screen === 'waiting'
+                    ? 'border-accent bg-deep text-ink'
+                    : 'border-line bg-surface text-ink hover:border-accent'
+                }`}
+              >
+                <Globe size={18} className="text-accent-bright" />
+                <span>Sala Online</span>
+              </button>
+            </div>
+          </nav>
+
+          <div className="mt-auto space-y-2.5 pt-4 border-t border-line-subtle">
+            <div className="px-1">
+              <PWAInstallButton compact />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setScreen('tabs');
+                setActiveTab('profile');
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl border border-line-subtle bg-surface hover:border-accent px-3 py-2.5 text-left transition-colors cursor-pointer"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-deep">
+                <AvatarIcon avatarId={profile.avatarId} size={18} className="text-accent-bright" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-ink truncate">{profile.displayName}</div>
+                <div className="text-[11px] text-muted font-mono-num">
+                  Elo {profile.eloClassic}
+                </div>
+              </div>
+            </button>
+          </div>
+        </aside>
       )}
 
-      {screen === 'tabs' && activeTab === 'social' && (
-        <SocialView
-          profile={profile}
-          isFirebaseConfigured={isFirebaseConfigured}
-          isSignedIn={isSignedIn}
-          friendships={friendships}
-          onSignInRequest={handleSignIn}
-        />
-      )}
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0">
+        {screen === 'tabs' && activeTab === 'play' && (
+          <HomeView
+            profile={profile}
+            isSignedIn={isSignedIn}
+            onEnterOnline={() => setScreen('lobby')}
+            onStartLocalGame={handleStartLocalGame}
+            onOpenProfile={() => setActiveTab('profile')}
+          />
+        )}
 
-      {screen === 'tabs' && activeTab === 'appearance' && (
-        <AppearanceView profile={profile} onUpdate={handleUpdateProfile} />
-      )}
+        {screen === 'tabs' && activeTab === 'social' && (
+          <SocialView
+            profile={profile}
+            isFirebaseConfigured={isFirebaseConfigured}
+            isSignedIn={isSignedIn}
+            friendships={friendships}
+            onSignInRequest={handleSignIn}
+          />
+        )}
 
-      {screen === 'tabs' && activeTab === 'profile' && (
-        <ProfileView
-          profile={profile}
-          isFirebaseConfigured={isFirebaseConfigured}
-          isSignedIn={isSignedIn}
-          userEmail={userEmail}
-          authBusy={authBusy}
-          authError={authError}
-          onSignIn={handleSignIn}
-          onSignOut={handleSignOut}
-          onUpdateProfile={handleUpdateProfile}
-        />
-      )}
+        {screen === 'tabs' && activeTab === 'appearance' && (
+          <AppearanceView profile={profile} onUpdate={handleUpdateProfile} />
+        )}
 
-      {screen === 'lobby' && (
-        <LobbyView
-          profile={profile}
-          isFirebaseConfigured={isFirebaseConfigured}
-          isSignedIn={isSignedIn}
-          friendships={friendships}
-          incomingInvites={incomingInvites}
-          onBack={() => setScreen('tabs')}
-          onSignInRequest={handleSignIn}
-          onEnterRoom={handleEnterRoom}
-          onOpenSocial={() => {
-            setScreen('tabs');
-            setActiveTab('social');
-          }}
-        />
-      )}
+        {screen === 'tabs' && activeTab === 'profile' && (
+          <ProfileView
+            profile={profile}
+            isFirebaseConfigured={isFirebaseConfigured}
+            isSignedIn={isSignedIn}
+            userEmail={userEmail}
+            authBusy={authBusy}
+            authError={authError}
+            onSignIn={handleSignIn}
+            onSignOut={handleSignOut}
+            onUpdateProfile={handleUpdateProfile}
+          />
+        )}
 
-      {screen === 'waiting' && onlineRoom && (
-        <WaitingRoomView
-          room={onlineRoom}
-          profile={profile}
-          friendships={friendships}
-          onLeave={handleLeaveWaitingRoom}
-        />
-      )}
+        {screen === 'lobby' && (
+          <LobbyView
+            profile={profile}
+            isFirebaseConfigured={isFirebaseConfigured}
+            isSignedIn={isSignedIn}
+            friendships={friendships}
+            incomingInvites={incomingInvites}
+            onBack={() => setScreen('tabs')}
+            onSignInRequest={handleSignIn}
+            onEnterRoom={handleEnterRoom}
+            onOpenSocial={() => {
+              setScreen('tabs');
+              setActiveTab('social');
+            }}
+          />
+        )}
 
-      {screen === 'game' && (onlineRoom || localConfig) && (
-        <GameView
-          profile={profile}
-          onlineRoom={onlineRoom}
-          localConfig={localConfig}
-          onExit={handleExitGameOrRoom}
-          onEnterNewOnlineRoom={handleEnterRoom}
-          onProfileDeltaApplied={handleProfileDeltaApplied}
-        />
-      )}
+        {screen === 'waiting' && onlineRoom && (
+          <WaitingRoomView
+            room={onlineRoom}
+            profile={profile}
+            friendships={friendships}
+            onLeave={handleLeaveWaitingRoom}
+          />
+        )}
 
-      {/* Floating Bottom Navigation Bar (Jugar / Social / Apariencia / Perfil) */}
-      {showBottomNav && (
+        {screen === 'game' && (onlineRoom || localConfig) && (
+          <GameView
+            profile={profile}
+            onlineRoom={onlineRoom}
+            localConfig={localConfig}
+            onExit={handleExitGameOrRoom}
+            onEnterNewOnlineRoom={handleEnterRoom}
+            onProfileDeltaApplied={handleProfileDeltaApplied}
+            onUpdateProfile={handleUpdateProfile}
+          />
+        )}
+      </div>
+
+      {/* Floating Bottom Navigation Bar (Mobile / Tablet only) */}
+      {showMobileBottomNav && (
         <nav
           aria-label="Navegación principal"
-          className="fixed left-1/2 -translate-x-1/2 z-40 bottom-nav-safe w-[calc(100%-1.5rem)] max-w-md rounded-2xl border border-[#342F4C] bg-[#161421]/95 backdrop-blur-md p-1.5 grid grid-cols-4 gap-1"
+          className="lg:hidden fixed left-1/2 -translate-x-1/2 z-40 bottom-nav-safe w-[calc(100%-1.5rem)] max-w-md rounded-2xl border border-line bg-nav backdrop-blur-md theme-shadow p-1.5 grid grid-cols-4 gap-1"
         >
-          {(
-            [
-              { id: 'play', label: 'Jugar', icon: Gamepad2 },
-              { id: 'social', label: 'Social', icon: Users },
-              { id: 'appearance', label: 'Apariencia', icon: Palette },
-              { id: 'profile', label: 'Perfil', icon: User },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => {
+          {navItems.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (
               <button
@@ -392,16 +518,16 @@ export default function App() {
                 onClick={() => setActiveTab(id)}
                 className={`relative flex flex-col items-center justify-center rounded-xl py-2 min-h-[48px] transition-colors cursor-pointer ${
                   active
-                    ? 'bg-[#1F1C2E] text-white'
-                    : 'text-[#9490A8] hover:text-white'
+                    ? 'bg-deep text-ink'
+                    : 'text-muted hover:text-ink'
                 }`}
               >
-                <Icon size={19} className={active ? 'text-[#9D6BFF]' : ''} />
+                <Icon size={19} className={active ? 'text-accent-bright' : ''} />
                 <span className="mt-1 text-[11px] font-semibold leading-none whitespace-nowrap">
                   {label}
                 </span>
                 {id === 'social' && pendingSocialCount > 0 && (
-                  <span className="absolute top-1.5 right-3 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#06B6D4] px-1 font-mono-num text-[10px] font-bold text-[#0B0A10]">
+                  <span className="absolute top-1.5 right-3 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-secondary px-1 font-mono-num text-[10px] font-bold text-secondary-fg">
                     {pendingSocialCount}
                   </span>
                 )}

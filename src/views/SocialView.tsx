@@ -109,10 +109,10 @@ export const SocialView: React.FC<SocialViewProps> = ({
   })();
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 pb-28 pt-6 space-y-4">
+    <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8 pb-28 lg:pb-10 pt-5 sm:pt-7 lg:pt-8 space-y-5">
       <header>
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">Social</h1>
-        <p className="mt-1 text-sm text-[#9490A8]">
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-ink">Social</h1>
+        <p className="mt-1 text-sm text-muted">
           Agrega amigos con su código de 8 caracteres y chatea en vivo.
         </p>
       </header>
@@ -120,22 +120,22 @@ export const SocialView: React.FC<SocialViewProps> = ({
       {!isFirebaseConfigured ? (
         <FirebaseSetupNotice />
       ) : !isSignedIn ? (
-        <div className="rounded-2xl border border-[#342F4C] bg-[#161421] p-6 text-center">
-          <p className="text-sm text-[#9490A8]">Inicia sesión con Google para ver tus amigos y mensajes directos.</p>
+        <div className="rounded-2xl border border-line bg-surface p-8 text-center theme-shadow">
+          <p className="text-sm text-muted">Inicia sesión con Google para ver tus amigos y mensajes directos.</p>
           <button
             type="button"
             onClick={onSignInRequest}
-            className="mt-4 rounded-xl bg-[#7C3AED] hover:bg-[#9D6BFF] px-5 py-2.5 text-sm font-semibold text-white cursor-pointer"
+            className="mt-4 rounded-xl bg-accent hover:bg-accent-bright px-5 py-2.5 text-sm font-semibold text-accent-fg accent-shadow cursor-pointer"
           >
             Iniciar sesión con Google
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-6 space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-5 space-y-4">
             {/* Search by friendCode */}
-            <section className="rounded-2xl border border-[#342F4C] bg-[#161421] p-5">
-              <h2 className="font-display text-base font-bold text-white">Buscar jugador</h2>
+            <section className="rounded-2xl border border-line bg-surface p-5 theme-shadow">
+              <h2 className="font-display text-base font-bold text-ink">Buscar jugador</h2>
               <form onSubmit={handleSearch} className="mt-3 flex gap-2">
                 <input
                   type="text"
@@ -143,27 +143,27 @@ export const SocialView: React.FC<SocialViewProps> = ({
                   value={searchCode}
                   onChange={(e) => setSearchCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
                   placeholder="Código de 8 caracteres"
-                  className="flex-1 rounded-xl border border-[#342F4C] bg-[#0B0A10] px-3.5 py-2.5 font-mono-num text-sm tracking-wider text-white placeholder-[#9490A8] focus:border-[#06B6D4] focus:outline-none"
+                  className="flex-1 rounded-xl border border-line bg-elevated px-3.5 py-2.5 font-mono-num text-sm tracking-wider text-ink placeholder-muted focus:border-secondary focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={searching || searchCode.length < 4}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] disabled:opacity-45 px-4 py-2.5 text-xs font-bold text-[#0B0A10] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-secondary hover:opacity-90 disabled:opacity-45 px-4 py-2.5 text-xs font-bold text-secondary-fg cursor-pointer"
                 >
                   <Search size={15} />
                   <span>Buscar</span>
                 </button>
               </form>
 
-              {searchMsg && <p className="mt-3 text-xs text-[#9490A8]">{searchMsg}</p>}
+              {searchMsg && <p className="mt-3 text-xs text-muted">{searchMsg}</p>}
 
               {searchResult && (
-                <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-[#342F4C] bg-[#1D1A2B] p-3">
+                <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-line bg-elevated p-3">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <AvatarIcon avatarId={searchResult.avatarId} size={20} className="text-[#9D6BFF]" />
+                    <AvatarIcon avatarId={searchResult.avatarId} size={20} className="text-accent-bright" />
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-white truncate">{searchResult.displayName}</div>
-                      <div className="font-mono-num text-xs text-[#9490A8]">
+                      <div className="text-sm font-semibold text-ink truncate">{searchResult.displayName}</div>
+                      <div className="font-mono-num text-xs text-muted">
                         {searchResult.friendCode} · {searchResult.trophiesCount} trofeos
                       </div>
                     </div>
@@ -171,7 +171,7 @@ export const SocialView: React.FC<SocialViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleAddFriend(searchResult)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#7C3AED] hover:bg-[#9D6BFF] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent hover:bg-accent-bright px-3 py-1.5 text-xs font-semibold text-accent-fg cursor-pointer"
                   >
                     <UserPlus size={14} />
                     <span>Agregar</span>
@@ -182,25 +182,25 @@ export const SocialView: React.FC<SocialViewProps> = ({
 
             {/* Incoming requests */}
             {incoming.length > 0 && (
-              <section className="rounded-2xl border border-[#342F4C] bg-[#161421] p-5 space-y-2.5">
-                <h2 className="font-display text-sm font-bold text-white">Solicitudes recibidas</h2>
+              <section className="rounded-2xl border border-line bg-surface p-5 space-y-2.5 theme-shadow">
+                <h2 className="font-display text-sm font-bold text-ink">Solicitudes recibidas</h2>
                 {incoming.map((f) => {
                   const peerUid = f.memberUids.find((u) => u !== profile.uid) ?? '';
                   const peer = f.profiles[peerUid];
                   return (
                     <div
                       key={f.id}
-                      className="flex items-center justify-between rounded-xl border border-[#262238] bg-[#1D1A2B] px-3.5 py-2.5"
+                      className="flex items-center justify-between rounded-xl border border-line-subtle bg-elevated px-3.5 py-2.5"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <AvatarIcon avatarId={peer?.avatarId ?? 'moon'} size={18} className="text-[#06B6D4]" />
-                        <span className="text-sm text-white truncate">{peer?.name ?? 'Jugador'}</span>
+                        <AvatarIcon avatarId={peer?.avatarId ?? 'moon'} size={18} className="text-secondary" />
+                        <span className="text-sm text-ink truncate">{peer?.name ?? 'Jugador'}</span>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => acceptFriendRequest(f.id)}
-                          className="rounded-lg bg-[#10B981] p-1.5 text-[#0B0A10] cursor-pointer"
+                          className="rounded-lg bg-success p-1.5 text-success-fg cursor-pointer"
                           aria-label="Aceptar"
                         >
                           <Check size={15} />
@@ -208,7 +208,7 @@ export const SocialView: React.FC<SocialViewProps> = ({
                         <button
                           type="button"
                           onClick={() => removeFriendship(f.id)}
-                          className="rounded-lg bg-[#331822] p-1.5 text-[#EF4444] cursor-pointer"
+                          className="rounded-lg bg-danger-bg p-1.5 text-danger cursor-pointer"
                           aria-label="Rechazar"
                         >
                           <X size={15} />
@@ -221,14 +221,14 @@ export const SocialView: React.FC<SocialViewProps> = ({
             )}
 
             {/* Accepted friends */}
-            <section className="rounded-2xl border border-[#342F4C] bg-[#161421] p-5">
-              <h2 className="font-display text-base font-bold text-white mb-3">
-                Amigos <span className="font-mono-num text-[#9490A8]">{accepted.length}</span>
+            <section className="rounded-2xl border border-line bg-surface p-5 theme-shadow">
+              <h2 className="font-display text-base font-bold text-ink mb-3">
+                Amigos <span className="font-mono-num text-muted">{accepted.length}</span>
               </h2>
               {accepted.length === 0 ? (
-                <p className="text-xs text-[#9490A8]">
+                <p className="text-xs text-muted">
                   Tu lista de amigos está vacía. Comparte tu código{' '}
-                  <span className="font-mono-num text-white">{profile.friendCode ?? ''}</span>.
+                  <span className="font-mono-num font-semibold text-ink">{profile.friendCode ?? ''}</span>.
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -241,17 +241,17 @@ export const SocialView: React.FC<SocialViewProps> = ({
                         key={f.id}
                         className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 transition-colors ${
                           selected
-                            ? 'border-[#7C3AED] bg-[#1F1C2E]'
-                            : 'border-[#262238] bg-[#1D1A2B]'
+                            ? 'border-accent bg-deep'
+                            : 'border-line-subtle bg-elevated'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <AvatarIcon avatarId={peer?.avatarId ?? 'moon'} size={18} className="text-[#9D6BFF]" />
+                          <AvatarIcon avatarId={peer?.avatarId ?? 'moon'} size={18} className="text-accent-bright" />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-white truncate">
+                            <div className="text-sm font-medium text-ink truncate">
                               {peer?.name ?? 'Jugador'}
                             </div>
-                            <div className="font-mono-num text-[11px] text-[#9490A8]">
+                            <div className="font-mono-num text-[11px] text-muted">
                               {peer?.friendCode}
                             </div>
                           </div>
@@ -260,7 +260,7 @@ export const SocialView: React.FC<SocialViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setActivePeerUid(peerUid)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#342F4C] bg-[#161421] hover:border-[#06B6D4] px-2.5 py-1.5 text-xs font-medium text-white cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface hover:border-secondary px-2.5 py-1.5 text-xs font-medium text-ink cursor-pointer"
                           >
                             <MessageSquare size={13} />
                             <span>Chat</span>
@@ -268,7 +268,7 @@ export const SocialView: React.FC<SocialViewProps> = ({
                           <button
                             type="button"
                             onClick={() => removeFriendship(f.id)}
-                            className="rounded-lg p-1.5 text-[#9490A8] hover:text-[#EF4444] cursor-pointer"
+                            className="rounded-lg p-1.5 text-muted hover:text-danger cursor-pointer"
                             aria-label="Eliminar amigo"
                           >
                             <Trash2 size={14} />
@@ -281,39 +281,39 @@ export const SocialView: React.FC<SocialViewProps> = ({
               )}
 
               {outgoing.length > 0 && (
-                <p className="mt-4 border-t border-[#262238] pt-3 text-xs text-[#9490A8]">
+                <p className="mt-4 border-t border-line-subtle pt-3 text-xs text-muted">
                   {outgoing.length} solicitud(es) enviada(s) pendientes.
                 </p>
               )}
             </section>
           </div>
 
-          {/* Direct Chat */}
-          <section className="lg:col-span-6 rounded-2xl border border-[#342F4C] bg-[#161421] p-5 flex flex-col min-h-[380px]">
-            <h2 className="font-display text-base font-bold text-white mb-3">
+          {/* Direct Chat (tall desktop split pane) */}
+          <section className="lg:col-span-7 rounded-2xl border border-line bg-surface p-5 flex flex-col min-h-[380px] lg:min-h-[540px] theme-shadow">
+            <h2 className="font-display text-base font-bold text-ink mb-3">
               {activePeerProfile ? `Chat con ${activePeerProfile.name}` : 'Chat directo'}
             </h2>
 
             {!activePeerUid ? (
-              <div className="flex-1 flex items-center justify-center text-center text-xs text-[#9490A8]">
+              <div className="flex-1 flex items-center justify-center text-center text-xs text-muted">
                 Selecciona un amigo para abrir la conversación.
               </div>
             ) : (
               <>
-                <div className="flex-1 overflow-y-auto space-y-2 max-h-[360px] pr-1">
+                <div className="flex-1 overflow-y-auto space-y-2 max-h-[380px] lg:max-h-[440px] pr-1">
                   {directMessages.length === 0 ? (
-                    <p className="text-xs text-[#9490A8] text-center py-8">Inicia la conversación.</p>
+                    <p className="text-xs text-muted text-center py-8">Inicia la conversación.</p>
                   ) : (
                     directMessages.map((m) => (
                       <div
                         key={m.id}
                         className={`rounded-xl border px-3 py-2 text-xs ${
                           m.senderUid === profile.uid
-                            ? 'border-[#7C3AED]/40 bg-[#1F1C2E] ml-8'
-                            : 'border-[#262238] bg-[#0B0A10] mr-8'
+                            ? 'border-accent/40 bg-deep ml-8'
+                            : 'border-line-subtle bg-elevated mr-8'
                         }`}
                       >
-                        <div className="text-white break-words">{m.text}</div>
+                        <div className="text-ink break-words">{m.text}</div>
                       </div>
                     ))
                   )}
@@ -325,11 +325,11 @@ export const SocialView: React.FC<SocialViewProps> = ({
                     value={msgText}
                     onChange={(e) => setMsgText(e.target.value)}
                     placeholder="Escribe un mensaje..."
-                    className="flex-1 rounded-xl border border-[#342F4C] bg-[#0B0A10] px-3.5 py-2.5 text-xs text-white placeholder-[#9490A8] focus:border-[#7C3AED] focus:outline-none"
+                    className="flex-1 rounded-xl border border-line bg-elevated px-3.5 py-2.5 text-xs text-ink placeholder-muted focus:border-accent focus:outline-none"
                   />
                   <button
                     type="submit"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7C3AED] hover:bg-[#9D6BFF] text-white cursor-pointer"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent hover:bg-accent-bright text-accent-fg cursor-pointer"
                     aria-label="Enviar"
                   >
                     <Send size={16} />

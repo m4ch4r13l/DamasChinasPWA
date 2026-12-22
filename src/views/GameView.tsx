@@ -3,18 +3,32 @@ import {
   ArrowLeft,
   Bot,
   Flag,
+  Globe,
+  HelpCircle,
+  Lock,
   MessageSquare,
+  Palette,
   RotateCw,
   Send,
+  Share2,
   Sparkles,
   Timer,
   X,
 } from 'lucide-react';
 import { AvatarIcon } from '../components/AvatarIcon';
-import { StarBoard } from '../components/StarBoard';
+import { BoardThemePreview } from '../components/BoardThemePreview';
+import { PiecePreview } from '../components/PiecePreview';
+import { StarBoard, getMoveAnimationDurationMs } from '../components/StarBoard';
 import { VictoryOverlay } from '../components/VictoryOverlay';
 import { pickCpuMove } from '../game/ai';
-import { createInitialBoardState, getProgressPercent } from '../game/board';
+import {
+  createInitialBoardState,
+  getCellOwner,
+  getPiecesInGoalCount,
+  getProgressPercent,
+} from '../game/board';
+import { BOARD_THEME_SPECS } from '../game/boardThemes';
+import { PIECE_STYLE_SPECS } from '../game/pieceRenderer';
 import {
   ARCANE_POWER_META,
   CORNER_COLORS,
@@ -71,6 +85,7 @@ interface GameViewProps {
   onExit: () => void;
   onEnterNewOnlineRoom: (room: OnlineRoom) => void;
   onProfileDeltaApplied: (eloResult: EloSettlementResult) => void;
+  onUpdateProfile?: (patch: Partial<UserProfile>) => void;
 }
 
 interface LocalMatchState {
@@ -156,6 +171,7 @@ export const GameView: React.FC<GameViewProps> = ({
   onExit,
   onEnterNewOnlineRoom,
   onProfileDeltaApplied,
+  onUpdateProfile,
 }) => {
   const isOnline = Boolean(onlineRoom);
   const [localState, setLocalState] = useState<LocalMatchState | null>(() =>
@@ -166,6 +182,9 @@ export const GameView: React.FC<GameViewProps> = ({
   const [activePowerTargeting, setActivePowerTargeting] = useState<ArcanePowerType | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [showChat, setShowChat] = useState(false);
+  const [showStyleModal, setShowStyleModal] = useState(false);
+  const [styleTab, setStyleTab] = useState<'board' | 'piece'>('board');
+  const [showRulesModal, setShowRulesModal] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatText, setChatText] = useState('');
   const [confirmResign, setConfirmResign] = useState(false);
@@ -227,12 +246,49 @@ export const GameView: React.FC<GameViewProps> = ({
     !isCurrentTurnBot &&
     (isOnline ? currentPlayer?.uid === profile.uid : true);
 
+  // The corner owned by this viewer (null for online spectators)
+  const viewerPlayerCornerId: CornerId | null = isOnline
+    ? (myOnlinePlayer?.cornerId ?? null)
+    : localConfig?.mode === 'local'
+      ? currentCornerId
+      : (localState?.players[0]?.cornerId ?? null);
+
+  const canPreviewPieces =
+    status === 'playing' && !canHumanAct && viewerPlayerCornerId !== null;
+  const isPreviewSelection = canPreviewPieces && selectedKey !== null;
+
   const turnStartMsRef = useRef<number>(Date.now());
+  const lastMoveAnimEndMsRef = useRef<number>(0);
+  const animInitRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!animInitRef.current) {
+      animInitRef.current = true;
+      return;
+    }
+    if (profile.animationsEnabled && lastMove?.path && lastMove.path.length >= 2) {
+      const dur = getMoveAnimationDurationMs(lastMove.path.length, profile.animationSpeed);
+      lastMoveAnimEndMsRef.current = Math.max(lastMoveAnimEndMsRef.current, Date.now()) + dur;
+    }
+  }, [moveCount, lastMove, profile.animationsEnabled, profile.animationSpeed]);
+
   useEffect(() => {
     turnStartMsRef.current = Date.now();
-    setSelectedKey(null);
     setActivePowerTargeting(null);
   }, [currentCornerId, moveCount]);
+
+  useEffect(() => {
+    if (status !== 'playing' || localConfig?.mode === 'local') {
+      setSelectedKey(null);
+      return;
+    }
+
+    // Keep the player's pre-selected piece across turns if it still belongs to them
+    setSelectedKey((prev) => {
+      if (!prev || viewerPlayerCornerId === null) return null;
+      return getCellOwner(boardState, prev) === viewerPlayerCornerId ? prev : null;
+    });
+  }, [currentCornerId, moveCount, status, localConfig?.mode, viewerPlayerCornerId, boardState]);
 
   // Brief toast helper
   const showToast = (msg: string) => {
@@ -335,6 +391,9 @@ export const GameView: React.FC<GameViewProps> = ({
     const sig = `${onlineRoom?.roomCode ?? 'local'}:${moveCount}:${currentCornerId}`;
     if (botSubmittingRef.current === sig) return;
 
+    const remainingAnimMs = Math.max(0, lastMoveAnimEndMsRef.current - Date.now());
+    const cpuDelayMs = Math.max(620, remainingAnimMs + 220);
+
     const timer = window.setTimeout(() => {
       const difficulty = localConfig?.cpuDifficulty ?? profile.cpuDifficulty ?? 'medium';
       const decision = pickCpuMove(boardState, currentCornerId, difficulty, arcaneState, blitzState);
@@ -379,7 +438,7 @@ export const GameView: React.FC<GameViewProps> = ({
           winnerUid: applied.winnerUid,
         });
       }
-    }, 620);
+    }, cpuDelayMs);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -424,11 +483,17 @@ export const GameView: React.FC<GameViewProps> = ({
     }
   }, [status, isOnline, onlineRoom, profile.uid, soundOpts, onProfileDeltaApplied]);
 
-  // Legal moves map for selected piece
+  // Legal moves map for selected piece (supports off-turn strategy preview for your own pieces)
+  const activeSelectionCorner: CornerId | null = canHumanAct
+    ? currentCornerId
+    : canPreviewPieces
+      ? viewerPlayerCornerId
+      : null;
+
   const legalMoves = useMemo<Map<string, ValidMoveOption>>(() => {
-    if (!selectedKey || !canHumanAct || activePowerTargeting) return new Map();
-    return getLegalMovesForPiece(boardState, selectedKey, currentCornerId, arcaneState, blitzState);
-  }, [selectedKey, canHumanAct, activePowerTargeting, boardState, currentCornerId, arcaneState, blitzState]);
+    if (!selectedKey || activeSelectionCorner === null || activePowerTargeting) return new Map();
+    return getLegalMovesForPiece(boardState, selectedKey, activeSelectionCorner, arcaneState, blitzState);
+  }, [selectedKey, activeSelectionCorner, activePowerTargeting, boardState, arcaneState, blitzState]);
 
   const executeMove = async (fromKey: string, move: ValidMoveOption) => {
     const elapsed = Math.max(0, Date.now() - turnStartMsRef.current);
@@ -510,7 +575,22 @@ export const GameView: React.FC<GameViewProps> = ({
   };
 
   const handleHoleClick = (key: string) => {
-    if (!canHumanAct) return;
+    if (status !== 'playing') return;
+
+    // Off-turn strategy preview: inspect your own pieces without committing moves
+    if (!canHumanAct) {
+      if (viewerPlayerCornerId === null) return;
+      const owner = getCellOwner(boardState, key);
+      if (owner === viewerPlayerCornerId) {
+        setSelectedKey((prev) => (prev === key ? null : key));
+        playSelectSound(soundOpts);
+      } else if (selectedKey && legalMoves.has(key)) {
+        showToast('Espera tu turno para mover');
+      } else if (selectedKey) {
+        setSelectedKey(null);
+      }
+      return;
+    }
 
     if (activePowerTargeting) {
       handleCastPower(activePowerTargeting, key);
@@ -525,7 +605,7 @@ export const GameView: React.FC<GameViewProps> = ({
 
     // Otherwise check if selecting own piece
     const moveTargets = getLegalMovesForPiece(boardState, key, currentCornerId, arcaneState, blitzState);
-    if (moveTargets.size > 0 || (selectedKey === key)) {
+    if (moveTargets.size > 0 || selectedKey === key) {
       setSelectedKey(selectedKey === key ? null : key);
       playSelectSound(soundOpts);
     } else if (selectedKey) {
@@ -632,285 +712,486 @@ export const GameView: React.FC<GameViewProps> = ({
     setManualRotateCorner(next);
   };
 
-  return (
-    <div className="min-h-dvh flex flex-col bg-[#0B0A10] pt-safe pb-safe pl-safe pr-safe">
-      {/* Compact top HUD */}
-      <header className="flex items-center justify-between gap-2 px-3 sm:px-5 py-2.5 border-b border-[#262238]">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={onExit}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#342F4C] bg-[#161421] text-white hover:border-[#7C3AED] cursor-pointer"
-            aria-label="Salir"
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-display text-sm sm:text-base font-bold text-white truncate">
-                {gameMode === 'classic' ? 'Clásico' : gameMode === 'blitz' ? 'Blitz' : 'Arcano'}
-              </span>
-              {onlineRoom && (
-                <span className="font-mono-num text-xs text-[#9490A8]">{onlineRoom.roomCode}</span>
-              )}
-            </div>
-            <p className="text-[11px] text-[#9490A8] truncate">
-              {currentPlayer ? (
-                <>
-                  Turno de{' '}
-                  <span style={{ color: CORNER_COLORS[currentPlayer.cornerId].glow }} className="font-semibold">
-                    {currentPlayer.name}
-                  </span>
-                </>
-              ) : (
-                'Partida en curso'
-              )}
-            </p>
-          </div>
-        </div>
+  const handleShareRoom = async () => {
+    if (!onlineRoom) return;
+    const text = `Únete a mi sala de Damas Arcanas: ${onlineRoom.roomCode}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'Damas Arcanas', text });
+        return;
+      }
+    } catch {
+      // fall back to clipboard
+    }
+    try {
+      await navigator.clipboard.writeText(onlineRoom.roomCode);
+      showToast(`Código copiado: ${onlineRoom.roomCode}`);
+    } catch {
+      showToast(`Sala: ${onlineRoom.roomCode}`);
+    }
+  };
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={rotateView}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#342F4C] bg-[#161421] text-[#9490A8] hover:text-white cursor-pointer"
-            aria-label="Rotar tablero"
-            title="Rotar tablero"
+  const isPlayerOnlineNow = (p: RoomPlayer): boolean => {
+    const isBot = Boolean(p.isBot || p.uid.startsWith('cpu_'));
+    if (!isOnline || isBot) return !isBot;
+    const presence = onlineRoom?.presence?.[p.uid];
+    const seenMs =
+      typeof presence?.seenAt === 'number'
+        ? presence.seenAt
+        : presence?.seenAt?.toMillis?.() ?? 0;
+    return Boolean(presence?.active && Date.now() - seenMs <= PRESENCE_GRACE_MS);
+  };
+
+  const currentPlayerIsOnline = currentPlayer ? isPlayerOnlineNow(currentPlayer) : false;
+  const currentPlayerIsBot = Boolean(
+    currentPlayer?.isBot || currentPlayer?.uid.startsWith('cpu_'),
+  );
+  const isMyTurnNow = status === 'playing' && canHumanAct && (!isOnline || currentPlayer?.uid === profile.uid);
+  const iHaveResigned = Boolean(myOnlinePlayer?.resigned);
+  const isSpectating = Boolean(isOnline && (!myOnlinePlayer || iHaveResigned));
+
+  const playerGridColsClass = players.length >= 5 ? 'grid-cols-3' : 'grid-cols-2';
+
+  const renderCompactPlayersGrid = () => (
+    <div className={`grid ${playerGridColsClass} gap-1.5 sm:gap-2`}>
+      {players.map((p) => {
+        const col = CORNER_COLORS[p.cornerId];
+        const isTurn = status === 'playing' && p.cornerId === currentCornerId;
+        const isMe = isOnline ? p.uid === profile.uid : p.uid === 'local_0';
+        const isBot = Boolean(p.isBot || p.uid.startsWith('cpu_'));
+        const isOut = Boolean(p.resigned || p.timedOut);
+        const inGoal = getPiecesInGoalCount(boardState, p.cornerId);
+        const progress = getProgressPercent(boardState, p.cornerId);
+        const pct = inGoal > 0 ? Math.max(10, Math.round((inGoal / 10) * 100)) : Math.round(progress * 0.25);
+
+        let clockMs: number | null = null;
+        if (gameMode === 'blitz' && blitzState) {
+          const base = blitzState.clocksMs[String(p.cornerId)] ?? blitzState.perPlayerSeconds * 1000;
+          clockMs = isTurn
+            ? Math.max(0, base - Math.max(0, clockNow - (blitzState.turnStartedAtMs || turnStartMsRef.current)))
+            : base;
+        }
+
+        return (
+          <div
+            key={p.uid}
+            className={`relative rounded-xl border px-2 py-1.5 transition-colors min-w-0 ${
+              isTurn
+                ? 'border-accent bg-deep'
+                : isOut
+                  ? 'border-danger/35 bg-surface/65'
+                  : 'border-line bg-surface'
+            }`}
+            style={isTurn ? { boxShadow: `0 0 0 1px ${col.primary}44 inset` } : undefined}
           >
-            <RotateCw size={16} />
-          </button>
-          {isOnline && (
+            {isTurn && (
+              <span
+                className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: col.primary }}
+              />
+            )}
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 bg-elevated ${
+                  isOut ? 'opacity-50' : ''
+                }`}
+                style={{ borderColor: col.primary }}
+              >
+                {isBot ? (
+                  <Bot size={11} style={{ color: col.primary }} />
+                ) : (
+                  <AvatarIcon avatarId={p.avatarId ?? 'moon'} size={10} className="text-ink" />
+                )}
+              </span>
+              <span
+                className={`text-[11px] font-semibold leading-tight truncate pr-2 ${
+                  isOut ? 'text-muted line-through' : 'text-ink'
+                }`}
+                title={p.name}
+              >
+                {p.name}
+                {isMe ? ' (Tú)' : ''}
+              </span>
+            </div>
+
+            {isOut ? (
+              <div className="mt-1 flex items-center gap-1 text-[10px] font-medium text-danger-ink">
+                <Flag size={9} />
+                <span className="truncate">{p.resigned ? 'Retirado' : 'Sin tiempo'}</span>
+              </div>
+            ) : (
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <div className="h-1 flex-1 rounded-full bg-line-subtle overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{ width: `${pct}%`, backgroundColor: col.primary }}
+                  />
+                </div>
+                {clockMs !== null ? (
+                  <span
+                    className={`font-mono-num text-[10px] font-bold shrink-0 ${
+                      clockMs <= 5000 ? 'text-danger' : 'text-muted'
+                    }`}
+                  >
+                    {formatClock(clockMs)}
+                  </span>
+                ) : (
+                  <span className="font-mono-num text-[10px] font-semibold text-muted shrink-0">
+                    {inGoal}/10
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const renderActionBar = (includeChat: boolean) => (
+    <div className="rounded-2xl border border-line bg-surface p-1 flex items-center justify-around gap-0.5 theme-shadow">
+      <button
+        type="button"
+        onClick={() => setShowStyleModal(true)}
+        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold text-ink hover:bg-elevated transition-colors cursor-pointer"
+      >
+        <Palette size={14} className="text-accent-bright shrink-0" />
+        <span>Estilo</span>
+      </button>
+      {includeChat && isOnline && (
+        <button
+          type="button"
+          onClick={() => setShowChat((v) => !v)}
+          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold text-ink hover:bg-elevated transition-colors cursor-pointer"
+        >
+          <MessageSquare size={14} className="text-muted shrink-0" />
+          <span>Chat</span>
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={rotateView}
+        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold text-ink hover:bg-elevated transition-colors cursor-pointer"
+      >
+        <RotateCw size={14} className="text-muted shrink-0" />
+        <span>Rotar</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setShowRulesModal(true)}
+        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold text-ink hover:bg-elevated transition-colors cursor-pointer"
+      >
+        <HelpCircle size={14} className="text-muted shrink-0" />
+        <span>Reglas</span>
+      </button>
+    </div>
+  );
+
+  // Fixed-height bottom status/preview/toast card so the board NEVER shifts vertically
+  const activeSphereColor = currentPlayer
+    ? CORNER_COLORS[currentPlayer.cornerId].primary
+    : '#7C3AED';
+  const activeSphereGlow = currentPlayer
+    ? CORNER_COLORS[currentPlayer.cornerId].glow
+    : '#C4B5FD';
+
+  const renderBottomTurnBar = () => {
+    let headline = currentPlayer
+      ? isMyTurnNow
+        ? 'Tu turno'
+        : `Esperando a ${currentPlayer.name}...`
+      : 'Partida en curso';
+    let subline = iHaveResigned
+      ? 'Te rendiste · Observando la partida en curso'
+      : isSpectating
+        ? 'Observando la partida en curso'
+        : isMyTurnNow
+          ? 'Selecciona una ficha para mover'
+          : 'Toca tus fichas para planear tu jugada';
+    let dotColor = activeSphereColor;
+    let dotGlow = activeSphereGlow;
+    let rightAction: React.ReactNode = (
+      <span className="shrink-0 rounded-full border border-line bg-elevated px-2.5 py-1 font-mono-num text-[11px] font-bold text-accent-bright">
+        #{moveCount}
+      </span>
+    );
+    let showOfflinePill = !isMyTurnNow && isOnline && !currentPlayerIsOnline;
+
+    if (activePowerTargeting) {
+      const meta = ARCANE_POWER_META[activePowerTargeting];
+      headline = `Poder: ${meta.name}`;
+      subline = meta.desc;
+      dotColor = meta.color;
+      dotGlow = meta.color;
+      showOfflinePill = false;
+      rightAction = (
+        <button
+          type="button"
+          onClick={() => setActivePowerTargeting(null)}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-elevated text-muted hover:text-ink cursor-pointer"
+          aria-label="Cancelar poder"
+        >
+          <X size={14} />
+        </button>
+      );
+    } else if (statusToast) {
+      headline = statusToast;
+      subline = isMyTurnNow ? 'Es tu turno de mover' : currentPlayer ? `Turno de ${currentPlayer.name}` : 'Aviso';
+      showOfflinePill = false;
+    } else if (isPreviewSelection) {
+      headline = `Vista previa · ${legalMoves.size} ${legalMoves.size === 1 ? 'movimiento' : 'movimientos'}`;
+      subline = currentPlayer
+        ? `Espera tu turno · Mueve ${currentPlayer.name}`
+        : 'Espera tu turno para mover';
+      showOfflinePill = false;
+      rightAction = (
+        <button
+          type="button"
+          onClick={() => setSelectedKey(null)}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-elevated text-muted hover:text-ink cursor-pointer"
+          aria-label="Cerrar vista previa"
+        >
+          <X size={14} />
+        </button>
+      );
+    }
+
+    return (
+      <div className="w-full max-w-[600px] min-h-[68px] rounded-2xl border border-line bg-surface px-3.5 py-2.5 flex items-center gap-3 theme-shadow">
+        <span
+          className="h-9 w-9 shrink-0 rounded-full border border-white/25"
+          style={{
+            background: `radial-gradient(circle at 32% 30%, ${dotGlow}, ${dotColor} 60%, #09070F)`,
+            boxShadow: `0 0 14px ${dotColor}55`,
+          }}
+        />
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-display text-sm font-bold text-ink truncate">
+              {headline}
+            </span>
+            {showOfflinePill && (
+              <span className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line bg-elevated px-2 py-0.5 text-[10px] font-medium text-muted">
+                <span className="h-1.5 w-1.5 rounded-full bg-muted" />
+                {currentPlayerIsBot ? 'CPU' : 'Offline'}
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-muted leading-snug truncate sm:whitespace-normal">
+            {subline}
+          </p>
+        </div>
+        {rightAction}
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-dvh flex flex-col bg-app text-ink pt-safe pb-safe pl-safe pr-safe">
+      {/* Top header matching native Android layout */}
+      <header className="px-3 sm:px-5 lg:px-8 pt-2.5 pb-2 border-b border-line-subtle bg-nav backdrop-blur-md">
+        <div className="mx-auto w-full max-w-7xl flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
-              onClick={() => setShowChat((v) => !v)}
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#342F4C] bg-[#161421] text-[#9490A8] hover:text-white cursor-pointer lg:hidden"
-              aria-label="Chat"
+              onClick={onExit}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink hover:border-accent transition-colors cursor-pointer"
+              aria-label="Salir"
             >
-              <MessageSquare size={16} />
+              <ArrowLeft size={18} />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setConfirmResign(true)}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#342F4C] bg-[#161421] text-[#9490A8] hover:border-[#EF4444] hover:text-[#EF4444] cursor-pointer"
-            aria-label="Rendirse"
-            title="Rendirse"
-          >
-            <Flag size={16} />
-          </button>
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 py-1.5 min-w-0">
+              {onlineRoom ? (
+                onlineRoom.isPublic ? (
+                  <Globe size={13} className="text-secondary shrink-0" />
+                ) : (
+                  <Lock size={13} className="text-accent-bright shrink-0" />
+                )
+              ) : (
+                <Sparkles size={13} className="text-accent-bright shrink-0" />
+              )}
+              <span className="font-display text-xs sm:text-sm font-bold text-ink truncate">
+                {onlineRoom
+                  ? `Sala ${onlineRoom.roomCode}`
+                  : gameMode === 'classic'
+                    ? 'Clásico'
+                    : gameMode === 'blitz'
+                      ? 'Relámpago'
+                      : 'Arcano'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {onlineRoom && (
+              <button
+                type="button"
+                onClick={handleShareRoom}
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-line bg-surface text-secondary hover:border-secondary transition-colors cursor-pointer"
+                aria-label="Compartir sala"
+                title="Compartir sala"
+              >
+                <Share2 size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setConfirmResign(true)}
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-danger/60 bg-danger-bg text-danger-ink hover:bg-danger/25 transition-colors cursor-pointer"
+              aria-label="Rendirse"
+              title="Rendirse"
+            >
+              <Flag size={16} />
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Main layout: board + side panel on desktop, stacked on mobile */}
-      <main className="flex-1 mx-auto w-full max-w-6xl px-2 sm:px-5 py-3 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Board column */}
-        <div className="lg:col-span-8 flex flex-col items-center">
-          {statusToast && (
-            <div className="mb-2 rounded-xl border border-[#342F4C] bg-[#1D1A2B] px-3.5 py-1.5 text-xs font-medium text-white animate-fade-in-up">
-              {statusToast}
-            </div>
-          )}
-
-          {activePowerTargeting && (
-            <div className="mb-2 flex items-center gap-3 rounded-xl border border-[#7C3AED] bg-[#1F1C2E] px-3.5 py-2 text-xs text-white">
-              <Sparkles size={14} style={{ color: ARCANE_POWER_META[activePowerTargeting].color }} />
-              <span>{ARCANE_POWER_META[activePowerTargeting].desc}</span>
-              <button
-                type="button"
-                onClick={() => setActivePowerTargeting(null)}
-                className="text-[#9490A8] hover:text-white cursor-pointer"
-              >
-                <X size={14} />
-              </button>
-            </div>
-          )}
-
-          <StarBoard
-            boardState={boardState}
-            activeCorners={activeCorners}
-            viewerCornerId={viewerCornerId}
-            currentCornerId={currentCornerId}
-            selectedKey={selectedKey}
-            legalMoves={legalMoves}
-            lastMove={lastMove}
-            arcaneState={arcaneState}
-            blitzState={blitzState}
-            boardTheme={profile.boardTheme}
-            pieceStyle={profile.pieceStyle}
-            animationsEnabled={profile.animationsEnabled}
-            animationSpeed={profile.animationSpeed}
-            activePowerTargeting={activePowerTargeting}
-            onHoleClick={handleHoleClick}
-            interactive={canHumanAct}
-          />
-
-          {/* Arcane power inventory bar directly below board for thumb reach */}
-          {gameMode === 'arcane' && (
-            <div className="mt-3 w-full max-w-[540px] rounded-2xl border border-[#342F4C] bg-[#161421] p-3 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs text-[#9490A8]">
-                <Sparkles size={15} className="text-[#9D6BFF]" />
-                <span>Poderes</span>
-              </div>
-              <div className="flex items-center gap-2">
-                {myInventory.length === 0 ? (
-                  <span className="text-xs text-[#9490A8]">Recoge runas del centro</span>
-                ) : (
-                  myInventory.map((power, i) => {
-                    const meta = ARCANE_POWER_META[power];
-                    const selected = activePowerTargeting === power;
-                    return (
-                      <button
-                        key={`${power}-${i}`}
-                        type="button"
-                        disabled={!canHumanAct}
-                        onClick={() => handlePowerButtonClick(power)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold text-white transition-colors disabled:opacity-40 cursor-pointer"
-                        style={{
-                          borderColor: selected ? '#FFFFFF' : meta.color,
-                          backgroundColor: selected ? '#1F1C2E' : '#0B0A10',
-                        }}
-                      >
-                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: meta.color }} />
-                        <span>{meta.name}</span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          )}
+      {/* Main layout: mobile matches Android vertical flow; desktop places compact player grid + chat side-by-side */}
+      <main className="flex-1 mx-auto w-full max-w-7xl px-2.5 sm:px-5 lg:px-8 py-2.5 lg:py-4 flex flex-col lg:grid lg:grid-cols-12 gap-2.5 lg:gap-6 items-stretch">
+        {/* Mobile-only top Action Strip + Compact Player Grid (exact Android order) */}
+        <div className="lg:hidden space-y-2 shrink-0">
+          {renderActionBar(true)}
+          {renderCompactPlayersGrid()}
         </div>
 
-        {/* Side HUD: players, progress, Blitz clocks, and online room chat */}
-        <aside className="lg:col-span-4 space-y-3">
-          <section className="rounded-2xl border border-[#342F4C] bg-[#161421] p-4">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-display text-sm font-bold text-white">Jugadores</h2>
-              <span className="font-mono-num text-xs text-[#9490A8]">Mov. {moveCount}</span>
-            </div>
-            <div className="space-y-2">
-              {players.map((p) => {
-                const col = CORNER_COLORS[p.cornerId];
-                const isTurn = status === 'playing' && p.cornerId === currentCornerId;
-                const progress = getProgressPercent(boardState, p.cornerId);
-                const isBot = Boolean(p.isBot || p.uid.startsWith('cpu_'));
-                const presence = onlineRoom?.presence?.[p.uid];
-                const seenMs =
-                  typeof presence?.seenAt === 'number'
-                    ? presence.seenAt
-                    : presence?.seenAt?.toMillis?.() ?? 0;
-                const isOnlineNow =
-                  !isOnline || isBot || (presence?.active && Date.now() - seenMs <= PRESENCE_GRACE_MS);
+        {/* Board column (fixed layout: preview/toast/status lives cleanly BELOW board so board NEVER jumps) */}
+        <div className="flex-1 lg:col-span-7 xl:col-span-8 flex flex-col items-center justify-between lg:justify-center gap-2.5 min-w-0">
+          <div className="w-full flex-1 flex items-center justify-center">
+            <StarBoard
+              boardState={boardState}
+              activeCorners={activeCorners}
+              viewerCornerId={viewerCornerId}
+              currentCornerId={currentCornerId}
+              moveCount={moveCount}
+              selectedKey={selectedKey}
+              legalMoves={legalMoves}
+              lastMove={lastMove}
+              arcaneState={arcaneState}
+              blitzState={blitzState}
+              boardTheme={profile.boardTheme}
+              pieceStyle={profile.pieceStyle}
+              animationsEnabled={profile.animationsEnabled}
+              animationSpeed={profile.animationSpeed}
+              activePowerTargeting={activePowerTargeting}
+              onHoleClick={handleHoleClick}
+              interactive={canHumanAct}
+              canSelectPieces={canPreviewPieces}
+              isPreviewSelection={isPreviewSelection}
+            />
+          </div>
 
-                let clockMs: number | null = null;
-                if (gameMode === 'blitz' && blitzState) {
-                  const base = blitzState.clocksMs[String(p.cornerId)] ?? blitzState.perPlayerSeconds * 1000;
-                  clockMs = isTurn
-                    ? Math.max(0, base - Math.max(0, clockNow - (blitzState.turnStartedAtMs || turnStartMsRef.current)))
-                    : base;
-                }
-
-                return (
-                  <div
-                    key={p.uid}
-                    className={`rounded-xl border px-3 py-2.5 transition-colors ${
-                      isTurn
-                        ? 'border-[#FFFFFF]/60 bg-[#1F1C2E]'
-                        : 'border-[#262238] bg-[#0B0A10]'
-                    } ${p.resigned || p.timedOut ? 'opacity-45' : ''}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
-                          style={{ borderColor: col.primary, backgroundColor: '#161421' }}
+          <div className="w-full flex flex-col items-center gap-2 shrink-0">
+            {/* Arcane power inventory bar right below board */}
+            {gameMode === 'arcane' && (
+              <div className="w-full max-w-[600px] rounded-2xl border border-line bg-surface px-3.5 py-2 flex items-center justify-between gap-3 theme-shadow">
+                <div className="flex items-center gap-1.5 text-xs text-muted shrink-0">
+                  <Sparkles size={14} className="text-accent-bright" />
+                  <span>Poderes</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  {myInventory.length === 0 ? (
+                    <span className="text-[11px] text-muted">Recoge runas del centro</span>
+                  ) : (
+                    myInventory.map((power, i) => {
+                      const meta = ARCANE_POWER_META[power];
+                      const selected = activePowerTargeting === power;
+                      return (
+                        <button
+                          key={`${power}-${i}`}
+                          type="button"
+                          disabled={!canHumanAct}
+                          onClick={() => handlePowerButtonClick(power)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold text-ink transition-colors disabled:opacity-40 cursor-pointer"
+                          style={{
+                            borderColor: selected ? 'var(--text-primary)' : meta.color,
+                            backgroundColor: selected ? 'var(--bg-deep)' : 'var(--bg-elevated)',
+                          }}
                         >
-                          {isBot ? (
-                            <Bot size={14} style={{ color: col.glow }} />
-                          ) : (
-                            <AvatarIcon avatarId={p.avatarId ?? 'moon'} size={14} className="text-white" />
-                          )}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white truncate">{p.name}</div>
-                          <div className="text-[11px] text-[#9490A8]">
-                            <span style={{ color: col.glow }}>{col.name}</span>
-                            {p.resigned ? ' · Rendido' : p.timedOut ? ' · Sin tiempo' : !isOnlineNow ? ' · Reconectando' : ''}
-                          </div>
-                        </div>
-                      </div>
+                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: meta.color }} />
+                          <span>{meta.name}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
 
-                      <div className="text-right shrink-0">
-                        {clockMs !== null ? (
-                          <div
-                            className={`inline-flex items-center gap-1 font-mono-num text-sm font-bold ${
-                              clockMs <= 5000 ? 'text-[#EF4444]' : 'text-white'
-                            }`}
-                          >
-                            <Timer size={12} />
-                            <span>{formatClock(clockMs)}</span>
-                          </div>
-                        ) : (
-                          <span className="font-mono-num text-xs font-semibold text-[#9490A8]">
-                            {progress}%
-                          </span>
-                        )}
-                      </div>
-                    </div>
+            {/* Fixed bottom turn / preview / toast card */}
+            {renderBottomTurnBar()}
+          </div>
+        </div>
 
-                    {/* Crisp 3px progress bar */}
-                    <div className="mt-2 h-1 w-full rounded-full bg-[#262238] overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-all duration-300"
-                        style={{ width: `${progress}%`, backgroundColor: col.primary }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
+        {/* Desktop side panel: Action Strip + compact player grid + chat right underneath */}
+        <aside className="hidden lg:flex lg:col-span-5 xl:col-span-4 flex-col gap-3 lg:sticky lg:top-4 lg:h-[calc(100dvh-5.5rem)] min-h-0">
+          {renderActionBar(false)}
+
+          <section className="rounded-2xl border border-line bg-surface p-3 theme-shadow shrink-0">
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="font-display text-xs font-bold uppercase tracking-wider text-muted">
+                Jugadores ({players.length})
+              </h2>
+              <span className="font-mono-num text-[11px] text-muted">Mov. {moveCount}</span>
             </div>
+            {renderCompactPlayersGrid()}
           </section>
 
-          {/* Desktop online room chat */}
-          {isOnline && (
-            <section className="hidden lg:flex rounded-2xl border border-[#342F4C] bg-[#161421] p-4 flex-col h-[270px]">
-              <h2 className="font-display text-sm font-bold text-white mb-2.5">Chat de partida</h2>
+          {isOnline ? (
+            <section className="flex-1 min-h-[240px] rounded-2xl border border-line bg-surface p-3.5 flex flex-col theme-shadow">
+              <h2 className="font-display text-xs font-bold uppercase tracking-wider text-muted mb-2.5">
+                Chat de partida
+              </h2>
               <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
                 {chatMessages.length === 0 ? (
-                  <p className="text-xs text-[#9490A8] text-center py-6">Sin mensajes todavía.</p>
+                  <p className="text-xs text-muted text-center py-8">Sin mensajes todavía.</p>
                 ) : (
                   chatMessages.map((m) => (
                     <div
                       key={m.id}
-                      className={`rounded-lg border px-2.5 py-1.5 text-xs ${
+                      className={`rounded-xl border px-2.5 py-1.5 text-xs ${
                         m.senderUid === profile.uid
-                          ? 'border-[#7C3AED]/40 bg-[#1F1C2E] ml-5'
-                          : 'border-[#262238] bg-[#0B0A10] mr-5'
+                          ? 'border-accent/40 bg-deep ml-6'
+                          : 'border-line-subtle bg-elevated mr-6'
                       }`}
                     >
-                      <span className="font-semibold text-white">{m.senderName}: </span>
-                      <span className="text-[#9490A8] break-words">{m.text}</span>
+                      <span className="font-semibold text-ink">{m.senderName}: </span>
+                      <span className="text-muted break-words">{m.text}</span>
                     </div>
                   ))
                 )}
               </div>
-              <form onSubmit={handleSendChat} className="mt-2.5 flex gap-2">
+              <form onSubmit={handleSendChat} className="mt-2.5 flex gap-2 shrink-0">
                 <input
                   type="text"
                   maxLength={240}
                   value={chatText}
                   onChange={(e) => setChatText(e.target.value)}
                   placeholder="Mensaje..."
-                  className="flex-1 rounded-xl border border-[#342F4C] bg-[#0B0A10] px-3 py-2 text-xs text-white placeholder-[#9490A8] focus:border-[#7C3AED] focus:outline-none"
+                  className="flex-1 rounded-xl border border-line bg-elevated px-3 py-2 text-xs text-ink placeholder-muted focus:border-accent focus:outline-none"
                 />
                 <button
                   type="submit"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#7C3AED] text-white cursor-pointer"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-fg cursor-pointer"
                   aria-label="Enviar"
                 >
                   <Send size={14} />
                 </button>
               </form>
+            </section>
+          ) : (
+            <section className="rounded-2xl border border-line bg-surface p-4 theme-shadow space-y-2 text-xs text-muted">
+              <h2 className="font-display text-xs font-bold uppercase tracking-wider text-ink">
+                Modo {gameMode === 'classic' ? 'Clásico' : gameMode === 'blitz' ? 'Relámpago' : 'Arcano'}
+              </h2>
+              <p>
+                Lleva tus 10 fichas al triángulo opuesto antes que tus rivales. Puedes dar pasos
+                cortos o encadenar saltos sobre cualquier ficha.
+              </p>
+              <p className="text-[11px]">
+                Consejo: toca tus propias fichas incluso cuando no sea tu turno para visualizar tus
+                rutas y planear tu próxima jugada.
+              </p>
             </section>
           )}
         </aside>
@@ -919,31 +1200,35 @@ export const GameView: React.FC<GameViewProps> = ({
       {/* Mobile chat drawer */}
       {isOnline && showChat && (
         <div className="fixed inset-0 z-40 flex items-end bg-black/60 backdrop-blur-sm lg:hidden">
-          <div className="w-full rounded-t-3xl border-t border-[#342F4C] bg-[#161421] p-4 pb-safe max-h-[70vh] flex flex-col">
+          <div className="w-full rounded-t-3xl border-t border-line bg-surface p-4 pb-safe max-h-[70vh] flex flex-col">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="font-display text-base font-bold text-white">Chat de partida</h3>
+              <h3 className="font-display text-base font-bold text-ink">Chat de partida</h3>
               <button
                 type="button"
                 onClick={() => setShowChat(false)}
-                className="rounded-lg p-1.5 text-[#9490A8] hover:text-white cursor-pointer"
+                className="rounded-lg p-1.5 text-muted hover:text-ink cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
             <div className="flex-1 overflow-y-auto space-y-2 mb-3">
-              {chatMessages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`rounded-xl border px-3 py-2 text-xs ${
-                    m.senderUid === profile.uid
-                      ? 'border-[#7C3AED]/40 bg-[#1F1C2E] ml-6'
-                      : 'border-[#262238] bg-[#0B0A10] mr-6'
-                  }`}
-                >
-                  <div className="font-semibold text-white">{m.senderName}</div>
-                  <div className="text-[#9490A8] break-words">{m.text}</div>
-                </div>
-              ))}
+              {chatMessages.length === 0 ? (
+                <p className="text-xs text-muted text-center py-6">Sin mensajes todavía.</p>
+              ) : (
+                chatMessages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`rounded-xl border px-3 py-2 text-xs ${
+                      m.senderUid === profile.uid
+                        ? 'border-accent/40 bg-deep ml-6'
+                        : 'border-line-subtle bg-elevated mr-6'
+                    }`}
+                  >
+                    <div className="font-semibold text-ink">{m.senderName}</div>
+                    <div className="text-muted break-words">{m.text}</div>
+                  </div>
+                ))
+              )}
             </div>
             <form onSubmit={handleSendChat} className="flex gap-2">
               <input
@@ -952,11 +1237,11 @@ export const GameView: React.FC<GameViewProps> = ({
                 value={chatText}
                 onChange={(e) => setChatText(e.target.value)}
                 placeholder="Escribe un mensaje..."
-                className="flex-1 rounded-xl border border-[#342F4C] bg-[#0B0A10] px-3.5 py-2.5 text-xs text-white placeholder-[#9490A8]"
+                className="flex-1 rounded-xl border border-line bg-elevated px-3.5 py-2.5 text-xs text-ink placeholder-muted"
               />
               <button
                 type="submit"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7C3AED] text-white cursor-pointer"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-fg cursor-pointer"
               >
                 <Send size={15} />
               </button>
@@ -965,26 +1250,172 @@ export const GameView: React.FC<GameViewProps> = ({
         </div>
       )}
 
+      {/* Quick In-Game Estilo Modal */}
+      {showStyleModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm"
+          onClick={() => setShowStyleModal(false)}
+        >
+          <div
+            className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl border border-line bg-surface p-4 pb-safe max-h-[82vh] flex flex-col theme-shadow"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-display text-base font-bold text-ink">Estilo de partida</h3>
+              <button
+                type="button"
+                onClick={() => setShowStyleModal(false)}
+                className="rounded-lg p-1.5 text-muted hover:text-ink cursor-pointer"
+                aria-label="Cerrar estilo"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-line bg-elevated p-1 mb-3">
+              <button
+                type="button"
+                onClick={() => setStyleTab('board')}
+                className={`rounded-lg py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  styleTab === 'board' ? 'bg-accent text-accent-fg' : 'text-muted hover:text-ink'
+                }`}
+              >
+                Tableros
+              </button>
+              <button
+                type="button"
+                onClick={() => setStyleTab('piece')}
+                className={`rounded-lg py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  styleTab === 'piece' ? 'bg-accent text-accent-fg' : 'text-muted hover:text-ink'
+                }`}
+              >
+                Fichas
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto grid grid-cols-3 sm:grid-cols-4 gap-2 pr-1">
+              {styleTab === 'board'
+                ? BOARD_THEME_SPECS.map((spec) => {
+                    const active = profile.boardTheme === spec.id;
+                    return (
+                      <button
+                        key={spec.id}
+                        type="button"
+                        onClick={() => onUpdateProfile?.({ boardTheme: spec.id })}
+                        className={`rounded-xl border p-2 flex flex-col items-center gap-1.5 transition-colors cursor-pointer ${
+                          active ? 'border-accent bg-deep' : 'border-line-subtle bg-elevated hover:border-line'
+                        }`}
+                      >
+                        <BoardThemePreview theme={spec} size={46} />
+                        <span className="text-[10px] font-semibold text-ink text-center leading-tight line-clamp-1">
+                          {spec.label}
+                        </span>
+                      </button>
+                    );
+                  })
+                : PIECE_STYLE_SPECS.map((spec) => {
+                    const active = profile.pieceStyle === spec.id;
+                    return (
+                      <button
+                        key={spec.id}
+                        type="button"
+                        onClick={() => onUpdateProfile?.({ pieceStyle: spec.id })}
+                        className={`rounded-xl border p-2 flex flex-col items-center gap-1.5 transition-colors cursor-pointer ${
+                          active ? 'border-accent bg-deep' : 'border-line-subtle bg-elevated hover:border-line'
+                        }`}
+                      >
+                        <PiecePreview styleId={spec.id} cornerId={viewerCornerId} size={40} />
+                        <span className="text-[10px] font-semibold text-ink text-center leading-tight line-clamp-1">
+                          {spec.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Reglas Modal */}
+      {showRulesModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setShowRulesModal(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-line bg-surface p-5 theme-shadow space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-ink">
+                Reglas · {gameMode === 'classic' ? 'Clásico' : gameMode === 'blitz' ? 'Relámpago' : 'Arcano'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowRulesModal(false)}
+                className="rounded-lg p-1 text-muted hover:text-ink cursor-pointer"
+                aria-label="Cerrar reglas"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <ul className="space-y-2 text-xs text-muted leading-relaxed">
+              <li>
+                <strong className="text-ink">Objetivo:</strong> lleva tus 10 fichas al triángulo
+                opuesto antes que tus rivales.
+              </li>
+              <li>
+                <strong className="text-ink">Movimientos:</strong> avanza una casilla adyacente o
+                salta sobre cualquier ficha en cadena durante el mismo turno.
+              </li>
+              <li>
+                <strong className="text-ink">Vista previa:</strong> toca tus fichas fuera de tu
+                turno para planear tus próximos movimientos.
+              </li>
+              {gameMode === 'blitz' && (
+                <li>
+                  <strong className="text-ink">Relámpago:</strong> cada salto que te acerca a la
+                  meta suma +5s (máximo +15s por turno).
+                </li>
+              )}
+              {gameMode === 'arcane' && (
+                <li>
+                  <strong className="text-ink">Arcano:</strong> recoge runas del centro para
+                  obtener poderes especiales como Congelar, Muro o Doble paso.
+                </li>
+              )}
+            </ul>
+            <button
+              type="button"
+              onClick={() => setShowRulesModal(false)}
+              className="w-full rounded-xl bg-accent py-2.5 text-xs font-semibold text-accent-fg cursor-pointer"
+            >
+              Entendido
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Resign confirmation dialog */}
       {confirmResign && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-xs rounded-2xl border border-[#342F4C] bg-[#161421] p-5 text-center">
-            <h3 className="font-display text-lg font-bold text-white">¿Abandonar la partida?</h3>
-            <p className="mt-1.5 text-xs text-[#9490A8]">
+          <div className="w-full max-w-xs rounded-2xl border border-line bg-surface p-5 text-center theme-shadow">
+            <h3 className="font-display text-lg font-bold text-ink">¿Abandonar la partida?</h3>
+            <p className="mt-1.5 text-xs text-muted">
               {isOnline ? 'Contará como rendición en la sala.' : 'El jugador actual quedará fuera de la partida.'}
             </p>
             <div className="mt-5 grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => setConfirmResign(false)}
-                className="rounded-xl border border-[#342F4C] bg-[#1D1A2B] py-2.5 text-xs font-semibold text-white cursor-pointer"
+                className="rounded-xl border border-line bg-elevated py-2.5 text-xs font-semibold text-ink cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={handleResign}
-                className="rounded-xl bg-[#EF4444] py-2.5 text-xs font-semibold text-white cursor-pointer"
+                className="rounded-xl bg-danger py-2.5 text-xs font-semibold text-white cursor-pointer"
               >
                 Rendirse
               </button>
