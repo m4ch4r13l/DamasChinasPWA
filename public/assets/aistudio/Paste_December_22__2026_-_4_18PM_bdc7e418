@@ -1,0 +1,929 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidUid(uid) {
+      return uid is string && uid.size() >= 1 && uid.size() <= 128;
+    }
+
+    function isBotUid(uid) {
+      return uid is string && uid.matches('^cpu_[1-5]$');
+    }
+
+    function isValidLastMove(m) {
+      return m is map &&
+             m.size() == 6 &&
+             m.keys().hasOnly(['fromQ', 'fromR', 'toQ', 'toR', 'playerSlot', 'path']) &&
+             m.fromQ is int && m.fromQ >= -8 && m.fromQ <= 8 &&
+             m.fromR is int && m.fromR >= -8 && m.fromR <= 8 &&
+             m.toQ is int && m.toQ >= -8 && m.toQ <= 8 &&
+             m.toR is int && m.toR >= -8 && m.toR <= 8 &&
+             m.playerSlot is int && m.playerSlot >= 0 && m.playerSlot < 6 &&
+             m.path is list && m.path.size() >= 2 && m.path.size() <= 30 &&
+             m.path[0] is string && m.path[0].size() <= 10;
+    }
+
+    function isValidMoveHistoryEntry(entry) {
+      return entry is map &&
+             entry.keys().hasAll(['p', 'from', 'to', 'path']) &&
+             entry.keys().hasOnly(['p', 'from', 'to', 'path']) &&
+             entry.p is int && entry.p >= 0 && entry.p < 6 &&
+             entry.from is int && entry.from >= 0 && entry.from <= 120 &&
+             entry.to is int && entry.to >= 0 && entry.to <= 120 &&
+             entry.path is list && entry.path.size() >= 2 && entry.path.size() <= 30 &&
+             entry.path[0] is int && entry.path[0] >= 0 && entry.path[0] <= 120 &&
+             entry.path[entry.path.size() - 1] is int &&
+             entry.path[entry.path.size() - 1] >= 0 && entry.path[entry.path.size() - 1] <= 120;
+    }
+
+    function isValidPresenceEntry(entry) {
+      return entry is map &&
+             entry.size() == 2 &&
+             entry.keys().hasOnly(['active', 'seenAt']) &&
+             entry.active is bool &&
+             entry.seenAt is timestamp &&
+             entry.seenAt <= request.time;
+    }
+
+    function isValidArcaneState(a) {
+      return a is map &&
+             a.size() <= 15 &&
+             a.keys().hasOnly([
+               'runes', 'inventories', 'frozen', 'walls', 'shields', 'skipped',
+               'phantom', 'doubleStep', 'doubleFirst', 'shoveJump', 'decoy',
+               'spawnTurns', 'lastPowers', 'lastEvent', 'seq'
+             ]) &&
+             a.runes is list && a.runes.size() <= 5 &&
+             (!('shoveJump' in a) || a.shoveJump is bool) &&
+             (!('decoy' in a) || (a.decoy is map && a.decoy.size() == 3 && a.decoy.keys().hasOnly(['c', 's', 'k']))) &&
+             a.seq is int && a.seq >= 0;
+    }
+
+    function isValidBlitzState(b) {
+      return b is map &&
+             b.size() >= 2 &&
+             b.size() <= 8 &&
+             b.keys().hasAll(['clocks', 'stones']) &&
+             b.keys().hasOnly(['clocks', 'stones', 'initSec', 'bSeq', 'bSlot', 'bSec', 'toSlot', 'toName']) &&
+             b.clocks is map && b.clocks.size() >= 2 && b.clocks.size() <= 6 &&
+             b.stones is list && b.stones.size() <= 61 &&
+             (!('initSec' in b) || b.initSec in [10, 20, 30]) &&
+             (!('bSeq' in b) || (b.bSeq is int && b.bSeq >= 1)) &&
+             (!('bSlot' in b) || (b.bSlot is int && b.bSlot >= 0 && b.bSlot < 6)) &&
+             (!('bSec' in b) || (b.bSec is int && b.bSec >= 5 && b.bSec <= 15)) &&
+             (!('toSlot' in b) || (b.toSlot is int && b.toSlot >= 0 && b.toSlot < 6)) &&
+             (!('toName' in b) || (b.toName is string && b.toName.size() >= 1 && b.toName.size() <= 30));
+    }
+
+    function isValidCreateRoom(roomCode) {
+      let data = request.resource.data;
+      let uid = request.auth.uid;
+      return data.keys().hasAll([
+               'roomCode', 'hostUid', 'status', 'maxPlayers', 'memberUids',
+               'players', 'boardState', 'currentTurnIndex', 'currentTurnUid',
+               'moveCount', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'roomCode', 'hostUid', 'status', 'isPublic', 'maxPlayers', 'memberUids',
+               'players', 'cpuDifficulty', 'activeCorners', 'gameMode', 'turnTimer', 'blitzSeconds',
+               'boardState', 'currentTurnIndex', 'currentTurnUid', 'moveCount', 'presence', 'createdAt', 'updatedAt', 'expiresAt'
+             ]) &&
+             data.roomCode == roomCode &&
+             data.hostUid == uid &&
+             isValidUid(uid) &&
+             data.status == 'waiting' &&
+             (!('isPublic' in data) || data.isPublic is bool) &&
+             data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 6 &&
+             data.memberUids is list &&
+             data.memberUids.size() == 1 &&
+             data.memberUids[0] == uid &&
+             data.players is list &&
+             data.players.size() >= 1 &&
+             data.players.size() <= data.maxPlayers &&
+             data.players[0] is map &&
+             data.players[0].uid == uid &&
+             (!('cpuDifficulty' in data) || data.cpuDifficulty in ['easy', 'medium', 'hard']) &&
+             (!('activeCorners' in data) || (data.activeCorners is list && data.activeCorners.size() >= 2 && data.activeCorners.size() <= 6)) &&
+             (!('gameMode' in data) || data.gameMode in ['classic', 'arcane', 'blitz']) &&
+             (!('turnTimer' in data) || data.turnTimer in [0, 60]) &&
+             (!('blitzSeconds' in data) || (data.blitzSeconds in [10, 20, 30] && 'gameMode' in data && data.gameMode == 'blitz')) &&
+             (!('gameMode' in data) || data.gameMode != 'blitz' || !('turnTimer' in data) || data.turnTimer == 0) &&
+             data.boardState == '' &&
+             data.currentTurnIndex == 0 &&
+             data.currentTurnUid == uid &&
+             data.moveCount == 0 &&
+             (!('presence' in data) || (data.presence is map && data.presence.keys().hasOnly([uid]) && isValidPresenceEntry(data.presence[uid]))) &&
+             (!('expiresAt' in data) || data.expiresAt is timestamp) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function canUpdatePresenceOrReady(prev, next, uid, changed) {
+      return uid in prev.memberUids &&
+             next.status == prev.status &&
+             (
+               (
+                 (prev.status == 'waiting' || prev.status == 'playing') &&
+                 changed.hasOnly(['presence']) &&
+                 next.presence is map &&
+                 next.presence.size() >= 1 &&
+                 next.presence.size() <= 6 &&
+                 uid in next.presence &&
+                 isValidPresenceEntry(next.presence[uid]) &&
+                 (
+                   (!('presence' in prev) && next.presence.keys().hasOnly([uid])) ||
+                   ('presence' in prev && prev.presence is map && next.presence.diff(prev.presence).affectedKeys().hasOnly([uid]))
+                 )
+               ) ||
+               (
+                 prev.status == 'waiting' &&
+                 changed.hasOnly(['readyMap']) &&
+                 next.readyMap is map &&
+                 next.readyMap.size() >= 1 &&
+                 next.readyMap.size() <= 6 &&
+                 uid in next.readyMap &&
+                 next.readyMap[uid] is bool &&
+                 (
+                   (!('readyMap' in prev) && next.readyMap.keys().hasOnly([uid])) ||
+                   ('readyMap' in prev && prev.readyMap is map && next.readyMap.diff(prev.readyMap).affectedKeys().hasOnly([uid]))
+                 )
+               )
+             );
+    }
+
+    function canUpdateWaitingRoom(prev, next, uid, changed) {
+      return next.memberUids is list &&
+             next.memberUids.size() >= 1 &&
+             next.memberUids.size() <= prev.maxPlayers &&
+             next.memberUids[0] == prev.hostUid &&
+             next.players is list &&
+             next.players.size() >= next.memberUids.size() &&
+             next.players.size() <= prev.maxPlayers &&
+             next.players[0] is map &&
+             (!('isPublic' in next) || next.isPublic is bool) &&
+             (!('cpuDifficulty' in next) || next.cpuDifficulty in ['easy', 'medium', 'hard']) &&
+             (!('activeCorners' in next) || (next.activeCorners is list && next.activeCorners.size() >= 2 && next.activeCorners.size() <= 6)) &&
+             next.updatedAt is timestamp && next.updatedAt <= request.time &&
+             (
+               // Join waiting room
+               (
+                 !(uid in prev.memberUids) &&
+                 prev.players.size() < prev.maxPlayers &&
+                 next.memberUids.size() == prev.memberUids.size() + 1 &&
+                 next.players.size() == prev.players.size() + 1 &&
+                 uid in next.memberUids &&
+                 next.memberUids.hasAll(prev.memberUids) &&
+                 changed.hasOnly(['memberUids', 'players', 'updatedAt'])
+               ) ||
+               // Leave waiting room (guest)
+               (
+                 uid != prev.hostUid &&
+                 uid in prev.memberUids &&
+                 !(uid in next.memberUids) &&
+                 next.memberUids.size() == prev.memberUids.size() - 1 &&
+                 next.players.size() == prev.players.size() - 1 &&
+                 prev.memberUids.hasAll(next.memberUids) &&
+                 changed.hasOnly(['memberUids', 'players', 'updatedAt'])
+               ) ||
+               // Host manages CPUs, visibility, or color lines
+               (
+                 uid == prev.hostUid &&
+                 next.memberUids == prev.memberUids &&
+                 (
+                   changed.hasOnly(['players', 'cpuDifficulty', 'updatedAt']) ||
+                   (next.players.size() == prev.players.size() && changed.hasOnly(['isPublic', 'updatedAt'])) ||
+                   (next.players.size() == prev.players.size() && changed.hasOnly(['activeCorners', 'players', 'updatedAt']))
+                 )
+               ) ||
+               // Seated guest selects waiting room color
+               (
+                 uid != prev.hostUid &&
+                 uid in prev.memberUids &&
+                 next.memberUids == prev.memberUids &&
+                 next.players.size() == prev.players.size() &&
+                 changed.hasOnly(['players', 'updatedAt'])
+               )
+             );
+    }
+
+    function canStartMatch(prev, next, uid, changed) {
+      return uid == prev.hostUid &&
+             prev.players.size() >= 2 &&
+             next.players is list &&
+             next.players.size() == prev.players.size() &&
+             next.players[0] is map &&
+             (!('activeCorners' in next) || (next.activeCorners is list && next.activeCorners.size() >= 2 && next.activeCorners.size() <= 6)) &&
+             next.boardState is string &&
+             next.boardState.size() == 121 &&
+             next.boardState.matches('^[.0-5]{121}$') &&
+             next.currentTurnIndex is int &&
+             next.currentTurnIndex >= 0 &&
+             next.currentTurnIndex < next.players.size() &&
+             isValidUid(next.currentTurnUid) &&
+             (next.currentTurnUid in prev.memberUids || isBotUid(next.currentTurnUid)) &&
+             next.players[next.currentTurnIndex].uid == next.currentTurnUid &&
+             next.moveCount == 0 &&
+             (!('initialBoardState' in next) || (next.initialBoardState is string && next.initialBoardState == next.boardState)) &&
+             (!('moveHistory' in next) || (next.moveHistory is list && next.moveHistory.size() == 0)) &&
+             (!('expiresAt' in next) || next.expiresAt is timestamp) &&
+             (!('turnStartedAt' in next) || (next.turnStartedAt is timestamp && next.turnStartedAt <= request.time)) &&
+             next.updatedAt is timestamp && next.updatedAt <= request.time &&
+             changed.hasOnly(['status', 'players', 'activeCorners', 'arcaneState', 'blitzState', 'boardState', 'initialBoardState', 'moveHistory', 'currentTurnIndex', 'currentTurnUid', 'moveCount', 'turnStartedAt', 'updatedAt', 'expiresAt']);
+    }
+
+    function canSubmitMove(prev, next, uid, changed) {
+      return next.moveCount <= 10000 &&
+             uid in prev.memberUids &&
+             (!('surrenderedUids' in prev) || !(uid in prev.surrenderedUids)) &&
+             (!('timedOutUids' in prev) || !(uid in prev.timedOutUids)) &&
+             (uid == prev.currentTurnUid || isBotUid(prev.currentTurnUid)) &&
+             next.boardState is string &&
+             next.boardState.size() == 121 &&
+             next.boardState.matches('^[.0-5]{121}$') &&
+             next.currentTurnIndex is int &&
+             next.currentTurnIndex >= 0 &&
+             next.currentTurnIndex < prev.players.size() &&
+             isValidUid(next.currentTurnUid) &&
+             (next.currentTurnUid in prev.memberUids || isBotUid(next.currentTurnUid)) &&
+             (!('surrenderedUids' in prev) || !(next.currentTurnUid in prev.surrenderedUids)) &&
+             (!('timedOutUids' in prev) || !(next.currentTurnUid in prev.timedOutUids)) &&
+             prev.players[next.currentTurnIndex].uid == next.currentTurnUid &&
+             'lastMove' in next &&
+             isValidLastMove(next.lastMove) &&
+             (
+               !('moveHistory' in changed) ||
+               (
+                 next.moveHistory is list &&
+                 next.moveHistory.size() <= 500 &&
+                 next.moveHistory.size() == (('moveHistory' in prev && prev.moveHistory is list) ? prev.moveHistory.size() + 1 : 1) &&
+                 isValidMoveHistoryEntry(next.moveHistory[next.moveHistory.size() - 1])
+               )
+             ) &&
+             (!('expiresAt' in changed) || (next.status == 'finished' && next.expiresAt is timestamp)) &&
+             (!('turnStartedAt' in next) || (next.turnStartedAt is timestamp && next.turnStartedAt <= request.time)) &&
+             next.updatedAt is timestamp && next.updatedAt <= request.time &&
+             (
+               (next.status == 'playing' && !('winnerUid' in next) && !('winnerName' in next) && !('endReason' in next)) ||
+               (
+                 next.status == 'finished' &&
+                 'winnerUid' in next && next.winnerUid == prev.currentTurnUid &&
+                 'winnerName' in next && next.winnerName is string && next.winnerName.size() >= 1 && next.winnerName.size() <= 30 &&
+                 (!('endReason' in next) || next.endReason == 'normal')
+               )
+             ) &&
+             changed.hasOnly(['boardState', 'arcaneState', 'blitzState', 'currentTurnIndex', 'currentTurnUid', 'moveCount', 'lastMove', 'moveHistory', 'turnStartedAt', 'status', 'winnerUid', 'winnerName', 'endReason', 'updatedAt', 'expiresAt']);
+    }
+
+    function canCastArcanePower(prev, next, uid, changed) {
+      return 'gameMode' in prev &&
+             prev.gameMode == 'arcane' &&
+             uid in prev.memberUids &&
+             (!('surrenderedUids' in prev) || !(uid in prev.surrenderedUids)) &&
+             (!('timedOutUids' in prev) || !(uid in prev.timedOutUids)) &&
+             (uid == prev.currentTurnUid || isBotUid(prev.currentTurnUid)) &&
+             next.boardState is string &&
+             next.boardState.size() == 121 &&
+             next.boardState.matches('^[.0-5]{121}$') &&
+             (!('expiresAt' in changed) || (next.status == 'finished' && next.expiresAt is timestamp)) &&
+             next.updatedAt is timestamp && next.updatedAt <= request.time &&
+             (
+               (next.status == 'playing' && !('winnerUid' in next) && !('winnerName' in next) && !('endReason' in next)) ||
+               (
+                 next.status == 'finished' &&
+                 'winnerUid' in next && next.winnerUid == prev.currentTurnUid &&
+                 'winnerName' in next && next.winnerName is string && next.winnerName.size() >= 1 && next.winnerName.size() <= 30 &&
+                 (!('endReason' in next) || next.endReason == 'normal')
+               )
+             ) &&
+             changed.hasOnly(['boardState', 'arcaneState', 'status', 'winnerUid', 'winnerName', 'endReason', 'updatedAt', 'expiresAt']);
+    }
+
+    function isValidSelfSurrenderList(prev, next, uid) {
+      return 'surrenderedUids' in next &&
+             next.surrenderedUids is list &&
+             uid in next.surrenderedUids &&
+             next.surrenderedUids.size() <= prev.memberUids.size() &&
+             (
+               (!('surrenderedUids' in prev) && next.surrenderedUids.size() == 1 && next.surrenderedUids[0] == uid) ||
+               (
+                 'surrenderedUids' in prev &&
+                 prev.surrenderedUids is list &&
+                 !(uid in prev.surrenderedUids) &&
+                 next.surrenderedUids.size() == prev.surrenderedUids.size() + 1 &&
+                 next.surrenderedUids.hasAll(prev.surrenderedUids)
+               )
+             );
+    }
+
+    function isValidTimedOutList(prev, next, targetUid) {
+      return 'timedOutUids' in next &&
+             next.timedOutUids is list &&
+             targetUid in next.timedOutUids &&
+             next.timedOutUids.size() <= prev.players.size() &&
+             (
+               (!('timedOutUids' in prev) && next.timedOutUids.size() == 1 && next.timedOutUids[0] == targetUid) ||
+               (
+                 'timedOutUids' in prev &&
+                 prev.timedOutUids is list &&
+                 !(targetUid in prev.timedOutUids) &&
+                 next.timedOutUids.size() == prev.timedOutUids.size() + 1 &&
+                 next.timedOutUids.hasAll(prev.timedOutUids)
+               )
+             );
+    }
+
+    function canSurrenderAndContinue(prev, next, uid, changed) {
+      return uid in prev.memberUids &&
+             (!('timedOutUids' in prev) || !(uid in prev.timedOutUids)) &&
+             prev.players.size() >= 3 &&
+             isValidSelfSurrenderList(prev, next, uid) &&
+             next.surrenderedUids.size() <= prev.players.size() - 2 &&
+             next.players is list &&
+             next.players.size() == prev.players.size() &&
+             next.boardState is string &&
+             next.boardState.size() == 121 &&
+             next.boardState.matches('^[.0-5]{121}$') &&
+             next.currentTurnIndex is int &&
+             next.currentTurnIndex >= 0 &&
+             next.currentTurnIndex < next.players.size() &&
+             isValidUid(next.currentTurnUid) &&
+             (next.currentTurnUid in prev.memberUids || isBotUid(next.currentTurnUid)) &&
+             !(next.currentTurnUid in next.surrenderedUids) &&
+             (!('timedOutUids' in prev) || !(next.currentTurnUid in prev.timedOutUids)) &&
+             next.players[next.currentTurnIndex].uid == next.currentTurnUid &&
+             (!('turnStartedAt' in next) || (next.turnStartedAt is timestamp && next.turnStartedAt <= request.time)) &&
+             next.updatedAt is timestamp && next.updatedAt <= request.time &&
+             changed.hasOnly(['players', 'surrenderedUids', 'boardState', 'arcaneState', 'blitzState', 'currentTurnIndex', 'currentTurnUid', 'turnStartedAt', 'updatedAt']);
+    }
+
+    function canTimeoutTurn(prev, next, uid, changed) {
+      return uid in prev.memberUids &&
+             (!('surrenderedUids' in prev) || !(uid in prev.surrenderedUids)) &&
+             (!('timedOutUids' in prev) || !(uid in prev.timedOutUids)) &&
+             'turnTimer' in prev && prev.turnTimer == 60 &&
+             next.status == 'playing' &&
+             next.currentTurnIndex is int &&
+             next.currentTurnIndex >= 0 &&
+             next.currentTurnIndex < prev.players.size() &&
+             isValidUid(next.currentTurnUid) &&
+             (next.currentTurnUid in prev.memberUids || isBotUid(next.currentTurnUid)) &&
+             (!('surrenderedUids' in prev) || !(next.currentTurnUid in prev.surrenderedUids)) &&
+             (!('timedOutUids' in prev) || !(next.currentTurnUid in prev.timedOutUids)) &&
+             prev.players[next.currentTurnIndex].uid == next.currentTurnUid &&
+             'timeoutCount' in next && next.timeoutCount is int &&
+             next.timeoutCount == (('timeoutCount' in prev) ? prev.timeoutCount + 1 : 1) &&
+             'lastTimeoutName' in next && next.lastTimeoutName is string &&
+             next.lastTimeoutName.size() >= 1 && next.lastTimeoutName.size() <= 30 &&
+             'turnStartedAt' in next && next.turnStartedAt is timestamp && next.turnStartedAt <= request.time &&
+             next.updatedAt is timestamp && next.updatedAt <= request.time &&
+             changed.hasOnly(['currentTurnIndex', 'currentTurnUid', 'turnStartedAt', 'timeoutCount', 'lastTimeoutName', 'arcaneState', 'updatedAt']);
+    }
+
+    function canBlitzTimeoutFinish(prev, next, uid, changed) {
+      return 'gameMode' in prev && prev.gameMode == 'blitz' &&
+             uid in prev.memberUids &&
+             (!('surrenderedUids' in prev) || !(uid in prev.surrenderedUids)) &&
+             (!('timedOutUids' in prev) || !(uid in prev.timedOutUids)) &&
+             next.status == 'finished' &&
+             'endReason' in next && next.endReason == 'timeout' &&
+             'endedByUid' in next && next.endedByUid == prev.currentTurnUid &&
+             'endedByName' in next && next.endedByName is string && next.endedByName.size() >= 1 && next.endedByName.size() <= 30 &&
+             isValidTimedOutList(prev, next, prev.currentTurnUid) &&
+             next.players is list && next.players.size() == prev.players.size() &&
+             next.boardState is string && next.boardState.size() == 121 && next.boardState.matches('^[.0-5]{121}$') &&
+             'winnerUid' in next && (next.winnerUid in prev.memberUids || isBotUid(next.winnerUid)) &&
+             next.winnerUid != prev.currentTurnUid &&
+             (!('surrenderedUids' in prev) || !(next.winnerUid in prev.surrenderedUids)) &&
+             !(next.winnerUid in next.timedOutUids) &&
+             'winnerName' in next && next.winnerName is string && next.winnerName.size() >= 1 && next.winnerName.size() <= 30 &&
+             'timeoutCount' in next && next.timeoutCount is int &&
+             next.timeoutCount == (('timeoutCount' in prev) ? prev.timeoutCount + 1 : 1) &&
+             'lastTimeoutName' in next && next.lastTimeoutName is string &&
+             next.lastTimeoutName.size() >= 1 && next.lastTimeoutName.size() <= 30 &&
+             'blitzState' in next && isValidBlitzState(next.blitzState) &&
+             (!('expiresAt' in changed) || next.expiresAt is timestamp) &&
+             next.updatedAt is timestamp && next.updatedAt <= request.time &&
+             changed.hasOnly(['status', 'players', 'timedOutUids', 'boardState', 'winnerUid', 'winnerName', 'endReason', 'endedByUid', 'endedByName', 'timeoutCount', 'lastTimeoutName', 'blitzState', 'updatedAt', 'expiresAt']);
+    }
+
+    function canBlitzTimeoutContinue(prev, next, uid, changed) {
+      return 'gameMode' in prev && prev.gameMode == 'blitz' &&
+             prev.players.size() >= 3 &&
+             uid in prev.memberUids &&
+             (!('surrenderedUids' in prev) || !(uid in prev.surrenderedUids)) &&
+             (!('timedOutUids' in prev) || !(uid in prev.timedOutUids)) &&
+             next.status == 'playing' &&
+             isValidTimedOutList(prev, next, prev.currentTurnUid) &&
+             next.timedOutUids.size() <= prev.players.size() - 2 &&
+             next.players is list && next.players.size() == prev.players.size() &&
+             next.boardState is string && next.boardState.size() == 121 && next.boardState.matches('^[.0-5]{121}$') &&
+             next.currentTurnIndex is int &&
+             next.currentTurnIndex >= 0 &&
+             next.currentTurnIndex < next.players.size() &&
+             isValidUid(next.currentTurnUid) &&
+             (next.currentTurnUid in prev.memberUids || isBotUid(next.currentTurnUid)) &&
+             (!('surrenderedUids' in prev) || !(next.currentTurnUid in prev.surrenderedUids)) &&
+             !(next.currentTurnUid in next.timedOutUids) &&
+             next.players[next.currentTurnIndex].uid == next.currentTurnUid &&
+             'timeoutCount' in next && next.timeoutCount is int &&
+             next.timeoutCount == (('timeoutCount' in prev) ? prev.timeoutCount + 1 : 1) &&
+             'lastTimeoutName' in next && next.lastTimeoutName is string &&
+             next.lastTimeoutName.size() >= 1 && next.lastTimeoutName.size() <= 30 &&
+             'turnStartedAt' in next && next.turnStartedAt is timestamp && next.turnStartedAt <= request.time &&
+             'blitzState' in next && isValidBlitzState(next.blitzState) &&
+             next.updatedAt is timestamp && next.updatedAt <= request.time &&
+             changed.hasOnly(['players', 'timedOutUids', 'boardState', 'currentTurnIndex', 'currentTurnUid', 'turnStartedAt', 'timeoutCount', 'lastTimeoutName', 'blitzState', 'updatedAt']);
+    }
+
+    function canResignOrTerminate(prev, next, uid, changed) {
+      return 'endReason' in next &&
+             'endedByUid' in next && next.endedByUid == uid &&
+             'endedByName' in next && next.endedByName is string && next.endedByName.size() >= 1 && next.endedByName.size() <= 30 &&
+             (!('expiresAt' in changed) || next.expiresAt is timestamp) &&
+             next.updatedAt is timestamp && next.updatedAt <= request.time &&
+             (
+               (
+                 next.endReason == 'resign' &&
+                 uid in prev.memberUids &&
+                 (!('surrenderedUids' in prev) || !(uid in prev.surrenderedUids)) &&
+                 (!('timedOutUids' in prev) || !(uid in prev.timedOutUids)) &&
+                 (!('surrenderedUids' in next) || isValidSelfSurrenderList(prev, next, uid)) &&
+                 (!('players' in next) || (next.players is list && next.players.size() == prev.players.size())) &&
+                 (!('boardState' in next) || (next.boardState is string && next.boardState.size() == 121 && next.boardState.matches('^[.0-5]{121}$'))) &&
+                 'winnerUid' in next && (next.winnerUid in prev.memberUids || isBotUid(next.winnerUid)) && next.winnerUid != uid &&
+                 (!('surrenderedUids' in prev) || !(next.winnerUid in prev.surrenderedUids)) &&
+                 (!('timedOutUids' in prev) || !(next.winnerUid in prev.timedOutUids)) &&
+                 'winnerName' in next && next.winnerName is string && next.winnerName.size() >= 1 && next.winnerName.size() <= 30 &&
+                 changed.hasOnly(['status', 'players', 'surrenderedUids', 'boardState', 'arcaneState', 'blitzState', 'winnerUid', 'winnerName', 'endReason', 'endedByUid', 'endedByName', 'updatedAt', 'expiresAt'])
+               ) ||
+               (
+                 next.endReason == 'terminated' &&
+                 uid == prev.hostUid &&
+                 !('winnerUid' in next) &&
+                 !('winnerName' in next) &&
+                 changed.hasOnly(['status', 'endReason', 'endedByUid', 'endedByName', 'updatedAt', 'expiresAt'])
+               )
+             );
+    }
+
+    function canUpdateRoom(roomCode) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let uid = request.auth.uid;
+      let changed = next.diff(prev).affectedKeys();
+      return isValidRoomCode(roomCode) &&
+             next.roomCode == prev.roomCode &&
+             next.hostUid == prev.hostUid &&
+             next.maxPlayers == prev.maxPlayers &&
+             next.createdAt == prev.createdAt &&
+             (!('gameMode' in prev) ? !('gameMode' in next) : next.gameMode == prev.gameMode) &&
+             (!('turnTimer' in prev) ? !('turnTimer' in next) : next.turnTimer == prev.turnTimer) &&
+             (!('blitzSeconds' in prev) ? !('blitzSeconds' in next) : next.blitzSeconds == prev.blitzSeconds) &&
+             (!('initialBoardState' in prev) || ('initialBoardState' in next && next.initialBoardState == prev.initialBoardState)) &&
+             (!('arcaneState' in changed) || isValidArcaneState(next.arcaneState)) &&
+             (!('blitzState' in changed) || isValidBlitzState(next.blitzState)) &&
+             (
+               next.updatedAt == prev.updatedAt
+                 ? canUpdatePresenceOrReady(prev, next, uid, changed)
+                 : (
+                     prev.status == 'waiting'
+                       ? (
+                           next.status == 'waiting'
+                             ? canUpdateWaitingRoom(prev, next, uid, changed)
+                             : (next.status == 'playing' && canStartMatch(prev, next, uid, changed))
+                         )
+                       : (
+                           prev.status == 'playing' && (
+                             next.moveCount == prev.moveCount + 1
+                               ? canSubmitMove(prev, next, uid, changed)
+                               : (
+                                   next.moveCount == prev.moveCount && (
+                                     'endReason' in changed
+                                       ? (
+                                           next.status == 'finished' && (
+                                             next.endReason == 'timeout'
+                                               ? canBlitzTimeoutFinish(prev, next, uid, changed)
+                                               : canResignOrTerminate(prev, next, uid, changed)
+                                           )
+                                         )
+                                       : (
+                                           'surrenderedUids' in changed
+                                             ? (next.status == 'playing' && canSurrenderAndContinue(prev, next, uid, changed))
+                                             : (
+                                                 'timeoutCount' in changed
+                                                   ? (
+                                                       ('gameMode' in prev && prev.gameMode == 'blitz')
+                                                         ? (next.status == 'playing' && canBlitzTimeoutContinue(prev, next, uid, changed))
+                                                         : canTimeoutTurn(prev, next, uid, changed)
+                                                     )
+                                                   : ('arcaneState' in changed && canCastArcanePower(prev, next, uid, changed))
+                                               )
+                                         )
+                                   )
+                                 )
+                           )
+                         )
+                   )
+             );
+    }
+
+    function isValidChatMessage(roomCode) {
+      let data = request.resource.data;
+      let uid = request.auth.uid;
+      return data.keys().hasAll([
+               'roomCode', 'senderUid', 'senderName', 'senderCornerId', 'text', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'roomCode', 'senderUid', 'senderName', 'senderCornerId', 'senderAvatarId', 'text', 'createdAt'
+             ]) &&
+             data.roomCode == roomCode &&
+             data.senderUid == uid &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 18 &&
+             data.senderCornerId is int && data.senderCornerId >= 0 && data.senderCornerId <= 5 &&
+             (!('senderAvatarId' in data) || (data.senderAvatarId is string && data.senderAvatarId.size() <= 24)) &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 240 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /online_rooms/{roomCode} {
+      allow get: if isSignedIn() &&
+                    isValidRoomCode(roomCode) &&
+                    (
+                      request.auth.uid in resource.data.memberUids ||
+                      (resource.data.status == 'waiting' && resource.data.players.size() < resource.data.maxPlayers)
+                    );
+
+      allow list: if isSignedIn() && (
+                     request.auth.uid in resource.data.memberUids ||
+                     request.auth.uid == resource.data.hostUid ||
+                     (resource.data.isPublic == true && resource.data.status == 'waiting')
+                   );
+
+      allow create: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       isValidCreateRoom(roomCode);
+
+      allow update: if isSignedIn() && canUpdateRoom(roomCode);
+
+      allow delete: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       request.auth.uid == resource.data.hostUid &&
+                       (
+                         resource.data.status == 'waiting' ||
+                         resource.data.status == 'finished' ||
+                         ('expiresAt' in resource.data && resource.data.expiresAt is timestamp && resource.data.expiresAt <= request.time)
+                       );
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.memberUids &&
+                         isValidChatMessage(roomCode);
+
+        allow update: if false;
+        allow delete: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.hostUid == request.auth.uid;
+      }
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+               'displayName', 'avatarId', 'boardTheme', 'pieceStyle', 'cpuDifficulty', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'displayName', 'avatarId', 'uiTheme', 'boardTheme', 'pieceStyle', 'cpuDifficulty',
+               'animationsEnabled', 'animationSpeed', 'soundEnabled', 'soundVolumePercent',
+               'vibrationEnabled', 'trophiesCount',
+               'eloClassic', 'gamesClassic', 'eloArcane', 'gamesArcane',
+               'updatedAt'
+             ]) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 18 &&
+             data.avatarId in ['crown', 'star', 'flame', 'diamond', 'bolt', 'shield', 'moon', 'lotus', 'compass', 'paw'] &&
+             (!('uiTheme' in data) || data.uiTheme in ['classic_gold', 'royal_navy', 'forest_emerald', 'velvet_rose', 'obsidian_neon', 'light_minimal']) &&
+             data.boardTheme in [
+               'IMPERIAL_WALNUT', 'OBSIDIAN_JADE', 'ROYAL_MARBLE',
+               'IMPERIAL_JADE', 'LAPIS_LAZULI', 'TERRACOTTA', 'AMBER',
+               'CYBERPUNK', 'GALAXY', 'PARCHMENT', 'GLACIER',
+               'ROSE_QUARTZ', 'SAKURA', 'LAVENDER', 'ENCHANTED_GARDEN'
+             ] &&
+             data.pieceStyle in [
+               'cat_eye', 'faceted_gem', 'royal_pawn', 'cosmic_orb',
+               'pearl', 'medallion', 'rune', 'pyramid', 'planet', 'dewdrop', 'gear',
+               'flower', 'heart', 'butterfly', 'bow'
+             ] &&
+             data.cpuDifficulty in ['easy', 'medium', 'hard'] &&
+             (!('animationsEnabled' in data) || data.animationsEnabled is bool) &&
+             (!('animationSpeed' in data) || data.animationSpeed in ['slow', 'normal', 'fast']) &&
+             (!('soundEnabled' in data) || data.soundEnabled is bool) &&
+             (!('soundVolumePercent' in data) || (data.soundVolumePercent is int && data.soundVolumePercent >= 0 && data.soundVolumePercent <= 100)) &&
+             (!('vibrationEnabled' in data) || data.vibrationEnabled is bool) &&
+             (!('trophiesCount' in data) || (data.trophiesCount is int && data.trophiesCount >= 0 && data.trophiesCount <= 1000000)) &&
+             (!('eloClassic' in data) || (data.eloClassic is int && data.eloClassic >= 100 && data.eloClassic <= 10000)) &&
+             (!('gamesClassic' in data) || (data.gamesClassic is int && data.gamesClassic >= 0 && data.gamesClassic <= 1000000)) &&
+             (!('eloArcane' in data) || (data.eloArcane is int && data.eloArcane >= 100 && data.eloArcane <= 10000)) &&
+             (!('gamesArcane' in data) || (data.gamesArcane is int && data.gamesArcane >= 0 && data.gamesArcane <= 1000000)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEloSettlement(roomCode, data) {
+      return isValidRoomCode(roomCode) &&
+             data.keys().hasAll([
+               'roomCode', 'mode', 'previousElo', 'newElo', 'delta',
+               'protectedByEarlyAbandon', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'roomCode', 'mode', 'previousElo', 'newElo', 'delta',
+               'protectedByEarlyAbandon', 'createdAt'
+             ]) &&
+             data.roomCode == roomCode &&
+             data.mode in ['classic', 'arcane', 'blitz'] &&
+             data.previousElo is int && data.previousElo >= 100 && data.previousElo <= 10000 &&
+             data.newElo is int && data.newElo >= 100 && data.newElo <= 10000 &&
+             data.delta is int && data.delta >= -200 && data.delta <= 200 &&
+             data.protectedByEarlyAbandon is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && request.auth.uid == userId;
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid == userId &&
+                               isValidUserProfile(request.resource.data);
+      allow delete: if false;
+
+      match /elo_settlements/{roomCode} {
+        allow get: if isSignedIn() &&
+                      request.auth.uid == userId &&
+                      isValidRoomCode(roomCode);
+        allow list: if false;
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidEloSettlement(roomCode, request.resource.data) &&
+                         exists(/databases/$(database)/documents/online_rooms/$(roomCode)) &&
+                         get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.isPublic == true &&
+                         get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.status == 'finished' &&
+                         request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.memberUids;
+        allow update, delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // Social: Public Friend-Code Directory, Friendships, Direct Invites & DMs
+    // =========================================================================
+
+    function isValidAvatarId(avatarId) {
+      return avatarId in ['crown', 'star', 'flame', 'diamond', 'bolt', 'shield', 'moon', 'lotus', 'compass', 'paw'];
+    }
+
+    function isValidFriendCode(code) {
+      return code is string && code.size() == 8 && code.matches('^[A-Z0-9]{8}$');
+    }
+
+    function isValidSortedPair(pairId, members) {
+      return members is list &&
+             members.size() == 2 &&
+             isValidUid(members[0]) &&
+             isValidUid(members[1]) &&
+             members[0] < members[1] &&
+             pairId == (members[0] + '__' + members[1]);
+    }
+
+    function isValidFriendshipProfileEntry(entry) {
+      return entry is map &&
+             entry.keys().hasAll(['name', 'avatarId', 'friendCode']) &&
+             entry.keys().hasOnly(['name', 'avatarId', 'friendCode']) &&
+             entry.name is string && entry.name.size() >= 1 && entry.name.size() <= 18 &&
+             isValidAvatarId(entry.avatarId) &&
+             isValidFriendCode(entry.friendCode);
+    }
+
+    function isValidChatProfileEntry(entry) {
+      return entry is map &&
+             entry.keys().hasAll(['name', 'avatarId']) &&
+             entry.keys().hasOnly(['name', 'avatarId']) &&
+             entry.name is string && entry.name.size() >= 1 && entry.name.size() <= 18 &&
+             isValidAvatarId(entry.avatarId);
+    }
+
+    function isValidPlayerDirectoryCard(userId, data) {
+      return isValidUid(userId) &&
+             data.keys().hasAll(['uid', 'friendCode', 'displayName', 'avatarId', 'trophiesCount', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'friendCode', 'displayName', 'avatarId', 'trophiesCount', 'updatedAt']) &&
+             data.uid == userId &&
+             isValidFriendCode(data.friendCode) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 18 &&
+             isValidAvatarId(data.avatarId) &&
+             data.trophiesCount is int && data.trophiesCount >= 0 && data.trophiesCount <= 1000000 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCreateFriendship(friendshipId, data) {
+      let uid = request.auth.uid;
+      return data.keys().hasAll(['memberUids', 'requesterUid', 'recipientUid', 'status', 'profiles', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['memberUids', 'requesterUid', 'recipientUid', 'status', 'profiles', 'createdAt', 'updatedAt']) &&
+             isValidSortedPair(friendshipId, data.memberUids) &&
+             data.requesterUid == uid &&
+             data.requesterUid in data.memberUids &&
+             data.recipientUid in data.memberUids &&
+             data.requesterUid != data.recipientUid &&
+             data.status == 'pending' &&
+             data.profiles is map &&
+             data.profiles.keys().hasAll(data.memberUids) &&
+             data.profiles.keys().hasOnly(data.memberUids) &&
+             isValidFriendshipProfileEntry(data.profiles[data.memberUids[0]]) &&
+             isValidFriendshipProfileEntry(data.profiles[data.memberUids[1]]) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAcceptFriendship(friendshipId, prev, next) {
+      let uid = request.auth.uid;
+      let changed = next.diff(prev).affectedKeys();
+      return isValidSortedPair(friendshipId, prev.memberUids) &&
+             uid == prev.recipientUid &&
+             prev.status == 'pending' &&
+             next.status == 'accepted' &&
+             next.memberUids == prev.memberUids &&
+             next.requesterUid == prev.requesterUid &&
+             next.recipientUid == prev.recipientUid &&
+             next.createdAt == prev.createdAt &&
+             changed.hasOnly(['status', 'profiles', 'updatedAt']) &&
+             next.profiles is map &&
+             next.profiles.keys().hasAll(prev.memberUids) &&
+             next.profiles.keys().hasOnly(prev.memberUids) &&
+             isValidFriendshipProfileEntry(next.profiles[prev.memberUids[0]]) &&
+             isValidFriendshipProfileEntry(next.profiles[prev.memberUids[1]]) &&
+             next.updatedAt is timestamp && next.updatedAt <= request.time;
+    }
+
+    function isValidMatchInvite(inviteId, data) {
+      let uid = request.auth.uid;
+      return data.keys().hasAll(['roomCode', 'fromUid', 'fromName', 'fromAvatarId', 'toUid', 'gameMode', 'maxPlayers', 'createdAt', 'expiresAt']) &&
+             data.keys().hasOnly(['roomCode', 'fromUid', 'fromName', 'fromAvatarId', 'toUid', 'gameMode', 'maxPlayers', 'createdAt', 'expiresAt']) &&
+             isValidRoomCode(data.roomCode) &&
+             data.fromUid == uid &&
+             data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 18 &&
+             isValidAvatarId(data.fromAvatarId) &&
+             isValidUid(data.toUid) &&
+             data.toUid != uid &&
+             inviteId == (data.roomCode + '__' + data.toUid) &&
+             data.gameMode in ['classic', 'arcane', 'blitz'] &&
+             data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 6 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.expiresAt is timestamp;
+    }
+
+    function isAcceptedFriendPair(pairId) {
+      return exists(/databases/$(database)/documents/friendships/$(pairId)) &&
+             get(/databases/$(database)/documents/friendships/$(pairId)).data.status == 'accepted';
+    }
+
+    function isValidDirectChatDoc(chatId, data) {
+      return data.keys().hasAll(['memberUids', 'profiles', 'lastMessageText', 'lastSenderUid', 'lastMessageAt', 'updatedAt']) &&
+             data.keys().hasOnly(['memberUids', 'profiles', 'lastMessageText', 'lastSenderUid', 'lastMessageAt', 'readBy', 'updatedAt']) &&
+             isValidSortedPair(chatId, data.memberUids) &&
+             data.profiles is map &&
+             data.profiles.keys().hasAll(data.memberUids) &&
+             data.profiles.keys().hasOnly(data.memberUids) &&
+             isValidChatProfileEntry(data.profiles[data.memberUids[0]]) &&
+             isValidChatProfileEntry(data.profiles[data.memberUids[1]]) &&
+             data.lastMessageText is string && data.lastMessageText.size() >= 1 && data.lastMessageText.size() <= 240 &&
+             data.lastSenderUid in data.memberUids &&
+             data.lastMessageAt is timestamp && data.lastMessageAt <= request.time &&
+             (!('readBy' in data) || (data.readBy is map && data.readBy.size() <= 2 && data.readBy.keys().hasOnly(data.memberUids))) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDirectChatUpdate(chatId, prev, next) {
+      let uid = request.auth.uid;
+      let changed = next.diff(prev).affectedKeys();
+      return isValidDirectChatDoc(chatId, next) &&
+             next.memberUids == prev.memberUids &&
+             (
+               // Mark read receipt for current user only
+               (
+                 changed.hasOnly(['readBy']) &&
+                 'readBy' in next &&
+                 uid in next.readBy &&
+                 next.readBy[uid] is timestamp &&
+                 next.readBy[uid] <= request.time &&
+                 (
+                   (!('readBy' in prev) && next.readBy.keys().hasOnly([uid])) ||
+                   ('readBy' in prev && prev.readBy is map && next.readBy.diff(prev.readBy).affectedKeys().hasOnly([uid]))
+                 )
+               ) ||
+               // Post a new message preview while accepted friends
+               (
+                 isAcceptedFriendPair(chatId) &&
+                 next.lastSenderUid == uid &&
+                 changed.hasOnly(['profiles', 'lastMessageText', 'lastSenderUid', 'lastMessageAt', 'readBy', 'updatedAt']) &&
+                 (
+                   !('readBy' in changed) ||
+                   (
+                     'readBy' in next &&
+                     uid in next.readBy &&
+                     next.readBy[uid] is timestamp &&
+                     next.readBy[uid] <= request.time &&
+                     (
+                       (!('readBy' in prev) && next.readBy.keys().hasOnly([uid])) ||
+                       ('readBy' in prev && prev.readBy is map && next.readBy.diff(prev.readBy).affectedKeys().hasOnly([uid]))
+                     )
+                   )
+                 )
+               )
+             );
+    }
+
+    function isValidDirectChatMessage(chatId, data) {
+      let uid = request.auth.uid;
+      return data.keys().hasAll(['chatId', 'memberUids', 'senderUid', 'senderName', 'senderAvatarId', 'text', 'createdAt']) &&
+             data.keys().hasOnly(['chatId', 'memberUids', 'senderUid', 'senderName', 'senderAvatarId', 'text', 'createdAt']) &&
+             data.chatId == chatId &&
+             isValidSortedPair(chatId, data.memberUids) &&
+             data.senderUid == uid &&
+             uid in data.memberUids &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 18 &&
+             isValidAvatarId(data.senderAvatarId) &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 240 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /player_directory/{userId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && request.query.limit <= 5;
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid == userId &&
+                               isValidPlayerDirectoryCard(userId, request.resource.data);
+      allow delete: if false;
+    }
+
+    match /friendships/{friendshipId} {
+      allow get: if isSignedIn() && (resource == null || request.auth.uid in resource.data.memberUids);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isSignedIn() && isValidCreateFriendship(friendshipId, request.resource.data);
+      allow update: if isSignedIn() && isValidAcceptFriendship(friendshipId, resource.data, request.resource.data);
+      allow delete: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+    }
+
+    match /match_invites/{inviteId} {
+      allow get: if isSignedIn() && (
+        resource == null ||
+        request.auth.uid == resource.data.toUid ||
+        request.auth.uid == resource.data.fromUid
+      );
+      allow list: if isSignedIn() &&
+                     (request.auth.uid == resource.data.toUid || request.auth.uid == resource.data.fromUid);
+      allow create: if isSignedIn() && isValidMatchInvite(inviteId, request.resource.data);
+      allow update: if isSignedIn() &&
+                       request.auth.uid == resource.data.fromUid &&
+                       request.resource.data.fromUid == resource.data.fromUid &&
+                       request.resource.data.toUid == resource.data.toUid &&
+                       isValidMatchInvite(inviteId, request.resource.data);
+      allow delete: if isSignedIn() &&
+                       (request.auth.uid == resource.data.toUid || request.auth.uid == resource.data.fromUid);
+    }
+
+    match /direct_chats/{chatId} {
+      allow get: if isSignedIn() && (resource == null || request.auth.uid in resource.data.memberUids);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isSignedIn() &&
+                       request.auth.uid in request.resource.data.memberUids &&
+                       request.resource.data.lastSenderUid == request.auth.uid &&
+                       isAcceptedFriendPair(chatId) &&
+                       isValidDirectChatDoc(chatId, request.resource.data);
+      allow update: if isSignedIn() &&
+                       request.auth.uid in resource.data.memberUids &&
+                       isValidDirectChatUpdate(chatId, resource.data, request.resource.data);
+      allow delete: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create: if isSignedIn() &&
+                         isAcceptedFriendPair(chatId) &&
+                         isValidDirectChatMessage(chatId, request.resource.data);
+        allow update: if false;
+        allow delete: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      }
+    }
+  }
+}

@@ -94,6 +94,21 @@ export function createDefaultLocalProfile(): UserProfile {
   };
 }
 
+const ALLOWED_UI_THEMES = new Set([
+  'classic_gold',
+  'royal_navy',
+  'forest_emerald',
+  'velvet_rose',
+  'obsidian_neon',
+  'light_minimal',
+]);
+
+function sanitizeUiTheme(theme: unknown): UserProfile['uiTheme'] {
+  return typeof theme === 'string' && ALLOWED_UI_THEMES.has(theme)
+    ? (theme as UserProfile['uiTheme'])
+    : 'obsidian_neon';
+}
+
 export function loadLocalProfile(): UserProfile {
   try {
     const raw = localStorage.getItem(LOCAL_PROFILE_STORAGE_KEY);
@@ -102,6 +117,7 @@ export function loadLocalProfile(): UserProfile {
     return {
       ...createDefaultLocalProfile(),
       ...parsed,
+      uiTheme: sanitizeUiTheme(parsed.uiTheme),
       boardTheme: resolveBoardThemeId(parsed.boardTheme),
       pieceStyle: resolvePieceStyleId(parsed.pieceStyle),
       displayName: sanitizeDisplayName(parsed.displayName ?? 'Jugador'),
@@ -288,6 +304,7 @@ export async function syncUserOnLogin(
       uid: user.uid,
       displayName: sanitizeDisplayName(d.displayName ?? user.displayName ?? localFallback.displayName),
       avatarId: d.avatarId ?? 'moon',
+      uiTheme: sanitizeUiTheme(d.uiTheme),
       boardTheme: resolveBoardThemeId(d.boardTheme),
       pieceStyle: resolvePieceStyleId(d.pieceStyle),
       eloClassic: typeof d.eloClassic === 'number' ? d.eloClassic : DEFAULT_ELO,
@@ -306,14 +323,14 @@ export async function syncUserOnLogin(
       uid: user.uid,
       displayName: sanitizeDisplayName(user.displayName ?? localFallback.displayName ?? 'Jugador'),
       avatarId: 'moon',
-      uiTheme: localFallback.uiTheme || 'obsidian_neon',
-      boardTheme: localFallback.boardTheme || 'GALAXY',
-      pieceStyle: localFallback.pieceStyle || 'cat_eye',
+      uiTheme: sanitizeUiTheme(localFallback.uiTheme),
+      boardTheme: resolveBoardThemeId(localFallback.boardTheme),
+      pieceStyle: resolvePieceStyleId(localFallback.pieceStyle),
       cpuDifficulty: localFallback.cpuDifficulty || 'medium',
       animationsEnabled: localFallback.animationsEnabled ?? true,
       animationSpeed: localFallback.animationSpeed || 'normal',
       soundEnabled: localFallback.soundEnabled ?? true,
-      soundVolumePercent: localFallback.soundVolumePercent ?? 80,
+      soundVolumePercent: Math.round(Math.min(100, Math.max(0, localFallback.soundVolumePercent ?? 80))),
       vibrationEnabled: localFallback.vibrationEnabled ?? true,
       trophiesCount: 0,
       eloClassic: DEFAULT_ELO,
@@ -346,43 +363,63 @@ export async function syncUserOnLogin(
     }
   }
 
-  // Sync player_directory card with 8-char uppercase friendCode
-  let existingFriendCode: string | undefined;
+  // Sync player_directory card (exact Android fields: uid, friendCode, displayName, avatarId, trophiesCount, updatedAt)
+  let dirExists = false;
+  let existingDir: Partial<PlayerDirectoryEntry> | undefined;
   try {
     const dirSnap = await getDoc(dirRef);
-    existingFriendCode = dirSnap.exists()
-      ? (dirSnap.data() as Partial<PlayerDirectoryEntry>).friendCode
-      : undefined;
+    if (dirSnap.exists()) {
+      dirExists = true;
+      existingDir = dirSnap.data() as Partial<PlayerDirectoryEntry>;
+    }
   } catch (err) {
     warnings.push(formatReadableFirestoreError(err, OperationType.GET, dirPath));
   }
 
+  const existingFriendCode = existingDir?.friendCode;
   const friendCode =
     existingFriendCode && existingFriendCode.length === 8
       ? existingFriendCode.toUpperCase()
       : generateSafeCode(8);
 
-  const dirPayload: Omit<PlayerDirectoryEntry, 'updatedAt'> & { updatedAt: unknown } = {
-    uid: user.uid,
-    displayName: profile.displayName,
-    avatarId: profile.avatarId,
-    friendCode,
-    eloClassic: profile.eloClassic,
-    gamesClassic: profile.gamesClassic,
-    eloArcane: profile.eloArcane,
-    gamesArcane: profile.gamesArcane,
-    trophiesCount: profile.trophiesCount,
-    updatedAt: serverTimestamp(),
-  };
+  if (existingFriendCode) {
+    profile.friendCode = existingFriendCode.toUpperCase();
+  }
 
-  try {
-    await setDoc(dirRef, dirPayload, { merge: true });
-    profile.friendCode = friendCode;
-  } catch (err) {
-    if (existingFriendCode) {
-      profile.friendCode = existingFriendCode.toUpperCase();
+  if (dirExists) {
+    const dirDiff: Record<string, unknown> = {};
+    if (existingDir?.displayName !== profile.displayName) {
+      dirDiff.displayName = profile.displayName;
     }
-    logFirestoreError(err, OperationType.WRITE, dirPath);
+    if (existingDir?.avatarId !== profile.avatarId) {
+      dirDiff.avatarId = profile.avatarId;
+    }
+    if (existingDir?.trophiesCount !== profile.trophiesCount) {
+      dirDiff.trophiesCount = Math.round(profile.trophiesCount);
+    }
+    if (Object.keys(dirDiff).length > 0) {
+      dirDiff.updatedAt = serverTimestamp();
+      try {
+        await updateDoc(dirRef, dirDiff);
+      } catch (err) {
+        logFirestoreError(err, OperationType.UPDATE, dirPath);
+      }
+    }
+  } else {
+    const dirPayload = {
+      uid: user.uid,
+      friendCode,
+      displayName: profile.displayName,
+      avatarId: profile.avatarId,
+      trophiesCount: Math.round(Math.max(0, profile.trophiesCount)),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(dirRef, dirPayload);
+      profile.friendCode = friendCode;
+    } catch (err) {
+      logFirestoreError(err, OperationType.CREATE, dirPath);
+    }
   }
 
   saveLocalProfile(profile);
@@ -401,14 +438,24 @@ export async function updateUserProfileFields(
   if (typeof safePartial.displayName === 'string') {
     safePartial.displayName = sanitizeDisplayName(safePartial.displayName);
   }
-  await setDoc(userRef, safePartial, { merge: true });
+  if (safePartial.uiTheme !== undefined) {
+    safePartial.uiTheme = sanitizeUiTheme(safePartial.uiTheme);
+  }
+  await updateDoc(userRef, safePartial);
 
-  // Mirror public fields to player_directory
+  // Mirror exact public fields allowed by Android player_directory rules
   const dirUpdates: Record<string, unknown> = { updatedAt: serverTimestamp() };
   if (safePartial.displayName !== undefined) dirUpdates.displayName = safePartial.displayName;
   if (safePartial.avatarId !== undefined) dirUpdates.avatarId = safePartial.avatarId;
+  if (safePartial.trophiesCount !== undefined) {
+    dirUpdates.trophiesCount = Math.round(Number(safePartial.trophiesCount) || 0);
+  }
   if (Object.keys(dirUpdates).length > 1) {
-    await setDoc(doc(db, 'player_directory', uid), dirUpdates, { merge: true });
+    try {
+      await updateDoc(doc(db, 'player_directory', uid), dirUpdates);
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, `player_directory/${uid}`);
+    }
   }
 }
 
@@ -433,6 +480,124 @@ export function subscribeUserProfile(
 
 // ---------- ONLINE ROOMS ----------
 
+function normalizeRoomDoc(raw: Record<string, unknown>): OnlineRoom {
+  const players = (Array.isArray(raw.players) ? raw.players : []) as RoomPlayer[];
+  const turnIdx =
+    typeof raw.currentTurnIndex === 'number' && raw.currentTurnIndex >= 0
+      ? raw.currentTurnIndex
+      : 0;
+  const activePlayer = players[turnIdx] ?? players[0];
+  const activeCorners = Array.isArray(raw.activeCorners)
+    ? (raw.activeCorners as CornerId[])
+    : players.map((p) => p.cornerId);
+  const derivedCornerId: CornerId =
+    typeof activePlayer?.cornerId === 'number'
+      ? activePlayer.cornerId
+      : typeof raw.currentCornerId === 'number'
+        ? (raw.currentCornerId as CornerId)
+        : (activeCorners[turnIdx] ?? 0);
+
+  // Normalize blitzState between Android (`clocks`, `initSec`) and web UI (`clocksMs`, `perPlayerSeconds`)
+  let blitzState: OnlineRoom['blitzState'] = null;
+  if (raw.blitzState && typeof raw.blitzState === 'object') {
+    const b = raw.blitzState as Record<string, unknown>;
+    const initSec =
+      b.initSec === 10 || b.initSec === 20 || b.initSec === 30
+        ? b.initSec
+        : b.perPlayerSeconds === 10 || b.perPlayerSeconds === 20 || b.perPlayerSeconds === 30
+          ? b.perPlayerSeconds
+          : 20;
+    const rawClocks = (b.clocks ?? b.clocksMs ?? {}) as Record<string, number>;
+    const turnStartedAtRaw = raw.turnStartedAt as { toMillis?: () => number } | undefined;
+    const turnStartedAtMs =
+      typeof b.turnStartedAtMs === 'number'
+        ? b.turnStartedAtMs
+        : turnStartedAtRaw?.toMillis?.() ?? Date.now();
+    blitzState = {
+      perPlayerSeconds: initSec,
+      clocksMs: rawClocks,
+      stones: Array.isArray(b.stones) ? (b.stones as string[]) : [],
+      turnStartedAtMs,
+    };
+  }
+
+  // Normalize arcaneState between Android (`shoveJump: bool`, `decoy: map`) and web UI
+  let arcaneState: OnlineRoom['arcaneState'] = null;
+  if (raw.arcaneState && typeof raw.arcaneState === 'object') {
+    const a = raw.arcaneState as Record<string, unknown>;
+    const decoyObj = a.decoy as { c?: string } | string | null | undefined;
+    arcaneState = {
+      runes: Array.isArray(a.runes) ? (a.runes as ArcaneState['runes']) : [],
+      inventories: (a.inventories ?? {}) as ArcaneState['inventories'],
+      frozen: (a.frozen ?? {}) as ArcaneState['frozen'],
+      walls: (a.walls ?? {}) as ArcaneState['walls'],
+      shields: (a.shields ?? {}) as ArcaneState['shields'],
+      skipped: Array.isArray(a.skipped) ? (a.skipped as number[]) : [],
+      phantom: Array.isArray(a.phantom) ? (a.phantom as number[]) : [],
+      doubleStep: Array.isArray(a.doubleStep) ? (a.doubleStep as number[]) : [],
+      doubleFirst: typeof a.doubleFirst === 'number' ? a.doubleFirst : null,
+      shoveJump: Array.isArray(a.shoveJump)
+        ? (a.shoveJump as number[])
+        : a.shoveJump
+          ? [derivedCornerId]
+          : [],
+      spawnTurns: typeof a.spawnTurns === 'number' ? a.spawnTurns : 0,
+      seq: typeof a.seq === 'number' ? a.seq : 0,
+      decoy: typeof decoyObj === 'string' ? decoyObj : decoyObj?.c ?? null,
+      lastEvent: (a.lastEvent ?? null) as ArcaneState['lastEvent'],
+    };
+  }
+
+  return {
+    ...(raw as unknown as OnlineRoom),
+    players,
+    activeCorners,
+    currentTurnIndex: turnIdx,
+    currentTurnUid:
+      typeof raw.currentTurnUid === 'string'
+        ? raw.currentTurnUid
+        : (activePlayer?.uid ?? ''),
+    currentCornerId: derivedCornerId,
+    winnerCornerId:
+      typeof raw.winnerCornerId === 'number'
+        ? (raw.winnerCornerId as CornerId)
+        : typeof raw.winnerUid === 'string'
+          ? (players.find((p) => p.uid === raw.winnerUid)?.cornerId ?? null)
+          : null,
+    arcaneState,
+    blitzState,
+  };
+}
+
+function serializeArcaneStateForFirestore(a: ArcaneState): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    runes: a.runes.slice(0, 5),
+    inventories: a.inventories,
+    frozen: a.frozen,
+    walls: a.walls,
+    shields: a.shields,
+    skipped: a.skipped,
+    phantom: a.phantom,
+    doubleStep: a.doubleStep,
+    doubleFirst: a.doubleFirst,
+    shoveJump: a.shoveJump.length > 0,
+    spawnTurns: a.spawnTurns,
+    seq: Math.max(0, Math.round(a.seq)),
+  };
+  if (a.lastEvent) {
+    out.lastEvent = a.lastEvent;
+  }
+  return out;
+}
+
+function serializeBlitzStateForFirestore(b: NonNullable<OnlineRoom['blitzState']>): Record<string, unknown> {
+  return {
+    clocks: b.clocksMs,
+    stones: b.stones.slice(0, 61),
+    initSec: b.perPlayerSeconds,
+  };
+}
+
 function buildPlayerEntry(profile: UserProfile, cornerId: CornerId, gameMode: GameMode): RoomPlayer {
   const modeGroup = getModeEloGroup(gameMode);
   return {
@@ -440,8 +605,8 @@ function buildPlayerEntry(profile: UserProfile, cornerId: CornerId, gameMode: Ga
     name: sanitizeDisplayName(profile.displayName),
     cornerId,
     avatarId: profile.avatarId,
-    elo: modeGroup === 'arcane' ? profile.eloArcane : profile.eloClassic,
-    eloGames: modeGroup === 'arcane' ? profile.gamesArcane : profile.gamesClassic,
+    elo: Math.round(modeGroup === 'arcane' ? profile.eloArcane : profile.eloClassic),
+    eloGames: Math.round(modeGroup === 'arcane' ? profile.gamesArcane : profile.gamesClassic),
     resigned: false,
     timedOut: false,
     ready: true,
@@ -455,6 +620,10 @@ export async function createOnlineRoom(params: {
   maxPlayers: 2 | 3 | 4 | 5 | 6;
   turnTimer: 0 | 60;
   blitzSeconds: 10 | 20 | 30;
+  activeCorners?: CornerId[];
+  hostCornerId?: CornerId;
+  cpuCount?: number;
+  cpuDifficulty?: UserProfile['cpuDifficulty'];
 }): Promise<OnlineRoom> {
   if (!db) throw new Error('Firestore no configurado');
   const effectiveUid = auth?.currentUser?.uid ?? params.hostProfile.uid;
@@ -466,26 +635,73 @@ export async function createOnlineRoom(params: {
     uid: effectiveUid,
   };
 
-  let roomCode = generateSafeCode(6);
-  // Avoid collision
-  for (let i = 0; i < 4; i++) {
-    try {
-      const snap = await getDoc(doc(db, 'online_rooms', roomCode));
-      if (!snap.exists()) break;
-      roomCode = generateSafeCode(6);
-    } catch (err) {
-      throw new Error(
-        formatReadableFirestoreError(err, OperationType.GET, `online_rooms/${roomCode}`),
-      );
-    }
-  }
-
-  const corners = getCornersForPlayerCount(params.maxPlayers);
-  const hostCorner = corners[0];
+  const roomCode = generateSafeCode(6);
+  const corners =
+    params.activeCorners && params.activeCorners.length === params.maxPlayers
+      ? [...params.activeCorners]
+      : getCornersForPlayerCount(params.maxPlayers);
+  const hostCorner =
+    params.hostCornerId !== undefined && corners.includes(params.hostCornerId)
+      ? params.hostCornerId
+      : corners[0];
   const hostPlayer = buildPlayerEntry(hostProfile, hostCorner, params.gameMode);
 
-  const nowMs = Date.now();
-  const room: OnlineRoom = {
+  // Optionally seat CPU players into remaining active corners right on creation
+  const requestedCpus = Math.max(0, Math.min(params.maxPlayers - 1, Math.floor(params.cpuCount ?? 0)));
+  const remainingCorners = corners.filter((c) => c !== hostCorner);
+  const initialPlayers: RoomPlayer[] = [hostPlayer];
+  for (let i = 0; i < requestedCpus && i < remainingCorners.length; i++) {
+    const botNum = i + 1;
+    initialPlayers.push({
+      uid: `cpu_${botNum}`,
+      name: `CPU ${botNum}`,
+      cornerId: remainingCorners[i],
+      isBot: true,
+      resigned: false,
+      timedOut: false,
+      ready: true,
+    });
+  }
+
+  const cpuDiff = params.cpuDifficulty ?? hostProfile.cpuDifficulty ?? 'medium';
+
+  // Exact keys allowed by Android isValidCreateRoom rule
+  const createPayload: Record<string, unknown> = {
+    roomCode,
+    hostUid: effectiveUid,
+    status: 'waiting',
+    isPublic: params.isPublic,
+    maxPlayers: params.maxPlayers,
+    memberUids: [effectiveUid],
+    players: initialPlayers,
+    cpuDifficulty: cpuDiff,
+    activeCorners: corners,
+    gameMode: params.gameMode,
+    turnTimer: params.gameMode === 'blitz' ? 0 : params.turnTimer,
+    boardState: '',
+    currentTurnIndex: 0,
+    currentTurnUid: effectiveUid,
+    moveCount: 0,
+    presence: {
+      [effectiveUid]: { active: true, seenAt: serverTimestamp() },
+    },
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    expiresAt: futureTimestamp(TTL_WAITING_MS),
+  };
+  if (params.gameMode === 'blitz') {
+    createPayload.blitzSeconds = params.blitzSeconds;
+  }
+
+  try {
+    await setDoc(doc(db, 'online_rooms', roomCode), createPayload);
+  } catch (err) {
+    throw new Error(
+      formatReadableFirestoreError(err, OperationType.CREATE, `online_rooms/${roomCode}`),
+    );
+  }
+
+  return {
     roomCode,
     hostUid: effectiveUid,
     status: 'waiting',
@@ -493,40 +709,22 @@ export async function createOnlineRoom(params: {
     gameMode: params.gameMode,
     turnTimer: params.gameMode === 'blitz' ? 0 : params.turnTimer,
     blitzSeconds: params.gameMode === 'blitz' ? params.blitzSeconds : undefined,
+    cpuDifficulty: cpuDiff,
+    activeCorners: corners,
     maxPlayers: params.maxPlayers,
-    players: [hostPlayer],
+    players: initialPlayers,
     memberUids: [effectiveUid],
-    boardState: '', // Exact spec: "" while waiting
+    boardState: '',
+    currentTurnIndex: 0,
+    currentTurnUid: effectiveUid,
     currentCornerId: hostCorner,
     moveCount: 0,
-    moveHistory: [],
-    lastMove: null,
-    winnerUid: null,
-    winnerCornerId: null,
-    forcedEnd: false,
     arcaneState: null,
     blitzState: null,
     presence: {
-      [effectiveUid]: { active: true, seenAt: nowMs },
+      [effectiveUid]: { active: true, seenAt: Date.now() },
     },
-    rematchRoomCode: null,
   };
-
-  try {
-    await setDoc(doc(db, 'online_rooms', roomCode), {
-      ...room,
-      blitzSeconds: params.gameMode === 'blitz' ? params.blitzSeconds : 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      expiresAt: futureTimestamp(TTL_WAITING_MS),
-    });
-  } catch (err) {
-    throw new Error(
-      formatReadableFirestoreError(err, OperationType.CREATE, `online_rooms/${roomCode}`),
-    );
-  }
-
-  return room;
 }
 
 export async function joinOnlineRoom(roomCodeRaw: string, profile: UserProfile): Promise<OnlineRoom> {
@@ -545,13 +743,13 @@ export async function joinOnlineRoom(roomCodeRaw: string, profile: UserProfile):
       if (!snap.exists()) {
         throw new Error('No se encontró ninguna sala con ese código.');
       }
-      const room = snap.data() as OnlineRoom;
+      const room = normalizeRoomDoc(snap.data() as Record<string, unknown>);
       const alreadyIn = room.memberUids.includes(effectiveUid);
 
       if (alreadyIn) {
+        // Presence update uses its own rule (`next.updatedAt == prev.updatedAt`)
         tx.update(roomRef, {
-          [`presence.${effectiveUid}`]: { active: true, seenAt: Date.now() },
-          updatedAt: serverTimestamp(),
+          [`presence.${effectiveUid}`]: { active: true, seenAt: serverTimestamp() },
         });
         return room;
       }
@@ -563,7 +761,7 @@ export async function joinOnlineRoom(roomCodeRaw: string, profile: UserProfile):
         throw new Error('La sala está llena.');
       }
 
-      const corners = getCornersForPlayerCount(room.maxPlayers);
+      const corners = room.activeCorners ?? getCornersForPlayerCount(room.maxPlayers);
       const used = new Set(room.players.map((p) => p.cornerId));
       const freeCorner = corners.find((c) => !used.has(c));
       if (freeCorner === undefined) {
@@ -574,10 +772,10 @@ export async function joinOnlineRoom(roomCodeRaw: string, profile: UserProfile):
       const nextPlayers = [...room.players, nextPlayer];
       const nextMembers = [...room.memberUids, effectiveUid];
 
+      // Exact keys allowed by Android canUpdateWaitingRoom (Join)
       tx.update(roomRef, {
         players: nextPlayers,
         memberUids: nextMembers,
-        [`presence.${effectiveUid}`]: { active: true, seenAt: Date.now() },
         updatedAt: serverTimestamp(),
       });
 
@@ -610,10 +808,10 @@ export async function addBotToRoom(roomCode: string): Promise<void> {
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(roomRef);
     if (!snap.exists()) return;
-    const room = snap.data() as OnlineRoom;
+    const room = normalizeRoomDoc(snap.data() as Record<string, unknown>);
     if (room.status !== 'waiting' || room.players.length >= room.maxPlayers) return;
 
-    const corners = getCornersForPlayerCount(room.maxPlayers);
+    const corners = room.activeCorners ?? getCornersForPlayerCount(room.maxPlayers);
     const usedCorners = new Set(room.players.map((p) => p.cornerId));
     const freeCorner = corners.find((c) => !usedCorners.has(c));
     if (freeCorner === undefined) return;
@@ -629,7 +827,6 @@ export async function addBotToRoom(roomCode: string): Promise<void> {
       }
     }
 
-    // Exact spec: bots use uid cpu_1..cpu_5 and omit avatarId/elo/eloGames
     const botPlayer: RoomPlayer = {
       uid: botUid,
       name: `CPU ${botUid.split('_')[1]}`,
@@ -653,7 +850,7 @@ export async function removeBotFromRoom(roomCode: string, botUid: string): Promi
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(roomRef);
     if (!snap.exists()) return;
-    const room = snap.data() as OnlineRoom;
+    const room = normalizeRoomDoc(snap.data() as Record<string, unknown>);
     if (room.status !== 'waiting') return;
     tx.update(roomRef, {
       players: room.players.filter((p) => p.uid !== botUid),
@@ -669,39 +866,42 @@ export async function startOnlineRoom(roomCode: string): Promise<void> {
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(roomRef);
     if (!snap.exists()) return;
-    const room = snap.data() as OnlineRoom;
+    const room = normalizeRoomDoc(snap.data() as Record<string, unknown>);
     if (room.status !== 'waiting') return;
     if (room.players.length < 2) {
       throw new Error('Se necesitan al menos 2 jugadores para iniciar.');
     }
 
-    const activeCorners = [...room.players]
-      .sort((a, b) => a.cornerId - b.cornerId)
-      .map((p) => p.cornerId);
-
+    const sortedPlayers = [...room.players].sort((a, b) => a.cornerId - b.cornerId);
+    const activeCorners = sortedPlayers.map((p) => p.cornerId);
     const boardState = createInitialBoardState(activeCorners);
-    const arcaneState =
-      room.gameMode === 'arcane' ? createInitialArcaneState(activeCorners, boardState) : null;
-    const blitzState =
-      room.gameMode === 'blitz'
-        ? createInitialBlitzState(activeCorners, room.blitzSeconds ?? 20)
-        : null;
 
-    tx.update(roomRef, {
+    const payload: Record<string, unknown> = {
       status: 'playing',
+      players: sortedPlayers,
+      activeCorners,
       boardState,
-      currentCornerId: activeCorners[0],
-      moveCount: 0,
+      initialBoardState: boardState,
       moveHistory: [],
-      lastMove: null,
-      winnerUid: null,
-      winnerCornerId: null,
-      forcedEnd: false,
-      arcaneState,
-      blitzState,
+      currentTurnIndex: 0,
+      currentTurnUid: sortedPlayers[0].uid,
+      moveCount: 0,
+      turnStartedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
       expiresAt: futureTimestamp(TTL_PLAYING_MS),
-    });
+    };
+    if (room.gameMode === 'arcane') {
+      payload.arcaneState = serializeArcaneStateForFirestore(
+        createInitialArcaneState(activeCorners, boardState),
+      );
+    }
+    if (room.gameMode === 'blitz') {
+      payload.blitzState = serializeBlitzStateForFirestore(
+        createInitialBlitzState(activeCorners, room.blitzSeconds ?? 20),
+      );
+    }
+
+    tx.update(roomRef, payload);
   });
 }
 
@@ -719,14 +919,13 @@ export async function submitOnlineMove(params: {
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(roomRef);
     if (!snap.exists()) return;
-    const room = snap.data() as OnlineRoom;
+    const room = normalizeRoomDoc(snap.data() as Record<string, unknown>);
     if (room.status !== 'playing') return;
     if (room.moveCount !== params.expectedMoveCount) return;
 
-    const currentPlayer = room.players.find((p) => p.cornerId === room.currentCornerId);
+    const currentPlayer = room.players[room.currentTurnIndex] ?? room.players.find((p) => p.cornerId === room.currentCornerId);
     if (!currentPlayer) return;
 
-    // Humans can only move themselves; any human in memberUids can submit a bot's turn
     const isBotTurn = Boolean(currentPlayer.isBot || currentPlayer.uid.startsWith('cpu_'));
     if (isBotTurn) {
       if (!room.memberUids.includes(params.actorUid)) return;
@@ -747,21 +946,34 @@ export async function submitOnlineMove(params: {
       elapsedMs: params.elapsedMs ?? 0,
     });
 
+    const nextTurnIndex = Math.max(
+      0,
+      room.players.findIndex((p) => p.cornerId === applied.currentCornerId),
+    );
+    const nextTurnUid = room.players[nextTurnIndex]?.uid ?? room.currentTurnUid;
+
     const updates: Record<string, unknown> = {
       boardState: applied.boardState,
-      currentCornerId: applied.currentCornerId,
+      currentTurnIndex: nextTurnIndex,
+      currentTurnUid: nextTurnUid,
       moveCount: applied.moveCount,
       moveHistory: [...(room.moveHistory ?? []), applied.moveRecord],
       lastMove: applied.lastMove,
-      arcaneState: applied.arcaneState,
-      blitzState: applied.blitzState,
+      turnStartedAt: serverTimestamp(),
       status: applied.status,
-      winnerCornerId: applied.winnerCornerId,
-      winnerUid: applied.winnerUid,
       updatedAt: serverTimestamp(),
     };
-
+    if (room.gameMode === 'arcane' && applied.arcaneState) {
+      updates.arcaneState = serializeArcaneStateForFirestore(applied.arcaneState);
+    }
+    if (room.gameMode === 'blitz' && applied.blitzState) {
+      updates.blitzState = serializeBlitzStateForFirestore(applied.blitzState);
+    }
     if (applied.status === 'finished') {
+      const winner = room.players.find((p) => p.uid === currentPlayer.uid) ?? currentPlayer;
+      updates.winnerUid = currentPlayer.uid;
+      updates.winnerName = sanitizeDisplayName(winner.name).slice(0, 30);
+      updates.endReason = 'normal';
       updates.expiresAt = futureTimestamp(TTL_FINISHED_MS);
     }
 
@@ -775,7 +987,7 @@ export async function updateOnlineArcaneState(
 ): Promise<void> {
   if (!db) return;
   await updateDoc(doc(db, 'online_rooms', roomCode), {
-    arcaneState,
+    arcaneState: serializeArcaneStateForFirestore(arcaneState),
     updatedAt: serverTimestamp(),
   });
 }
@@ -787,18 +999,17 @@ export async function resignOnlineRoom(roomCode: string, uid: string): Promise<v
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(roomRef);
     if (!snap.exists()) return;
-    const room = snap.data() as OnlineRoom;
+    const room = normalizeRoomDoc(snap.data() as Record<string, unknown>);
 
     if (room.status === 'waiting') {
-      const nextPlayers = room.players.filter((p) => p.uid !== uid);
-      const nextMembers = room.memberUids.filter((id) => id !== uid);
-      if (nextMembers.length === 0) {
+      if (room.hostUid === uid) {
         tx.delete(roomRef);
       } else {
+        const nextPlayers = room.players.filter((p) => p.uid !== uid);
+        const nextMembers = room.memberUids.filter((id) => id !== uid);
         tx.update(roomRef, {
           players: nextPlayers,
           memberUids: nextMembers,
-          hostUid: room.hostUid === uid ? nextMembers[0] : room.hostUid,
           updatedAt: serverTimestamp(),
         });
       }
@@ -807,30 +1018,46 @@ export async function resignOnlineRoom(roomCode: string, uid: string): Promise<v
 
     if (room.status !== 'playing') return;
 
+    const myPlayer = room.players.find((p) => p.uid === uid);
     const nextPlayers = room.players.map((p) =>
       p.uid === uid ? { ...p, resigned: true } : p,
     );
+    const prevSurrendered = room.surrenderedUids ?? [];
+    const nextSurrendered = prevSurrendered.includes(uid)
+      ? prevSurrendered
+      : [...prevSurrendered, uid];
     const remaining = countActivePlayers(nextPlayers);
 
     if (remaining.length <= 1) {
-      const winner = remaining[0] ?? null;
+      const winner = remaining[0];
+      if (!winner) return;
       tx.update(roomRef, {
         players: nextPlayers,
+        surrenderedUids: nextSurrendered,
         status: 'finished',
-        winnerUid: winner?.uid ?? null,
-        winnerCornerId: winner?.cornerId ?? null,
-        forcedEnd: remaining.length === 0,
+        winnerUid: winner.uid,
+        winnerName: sanitizeDisplayName(winner.name).slice(0, 30),
+        endReason: 'resign',
+        endedByUid: uid,
+        endedByName: sanitizeDisplayName(myPlayer?.name ?? 'Jugador').slice(0, 30),
         expiresAt: futureTimestamp(TTL_FINISHED_MS),
         updatedAt: serverTimestamp(),
       });
     } else {
       const nextCorner =
-        room.players.find((p) => p.uid === uid)?.cornerId === room.currentCornerId
+        myPlayer?.cornerId === room.currentCornerId
           ? findNextActiveCorner(nextPlayers, room.currentCornerId)
           : room.currentCornerId;
+      const nextTurnIndex = Math.max(
+        0,
+        nextPlayers.findIndex((p) => p.cornerId === nextCorner),
+      );
       tx.update(roomRef, {
         players: nextPlayers,
-        currentCornerId: nextCorner,
+        surrenderedUids: nextSurrendered,
+        currentTurnIndex: nextTurnIndex,
+        currentTurnUid: nextPlayers[nextTurnIndex].uid,
+        turnStartedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
@@ -848,14 +1075,21 @@ export async function timeoutPlayerInBlitzRoom(
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(roomRef);
     if (!snap.exists()) return;
-    const room = snap.data() as OnlineRoom;
+    const room = normalizeRoomDoc(snap.data() as Record<string, unknown>);
     if (room.status !== 'playing' || room.gameMode !== 'blitz') return;
     if (room.moveCount !== expectedMoveCount) return;
     if (room.currentCornerId !== timedOutCornerId) return;
 
+    const targetPlayer = room.players.find((p) => p.cornerId === timedOutCornerId);
+    if (!targetPlayer) return;
+
     const nextPlayers = room.players.map((p) =>
       p.cornerId === timedOutCornerId ? { ...p, timedOut: true } : p,
     );
+    const prevTimedOut = room.timedOutUids ?? [];
+    const nextTimedOut = prevTimedOut.includes(targetPlayer.uid)
+      ? prevTimedOut
+      : [...prevTimedOut, targetPlayer.uid];
     const remaining = countActivePlayers(nextPlayers);
 
     let nextBlitz = room.blitzState
@@ -870,22 +1104,44 @@ export async function timeoutPlayerInBlitzRoom(
       nextBlitz = spawnBlitzTimeoutStones(room.boardState, nextBlitz, 3);
     }
 
+    const prevTimeoutCount =
+      typeof (snap.data() as Record<string, unknown>).timeoutCount === 'number'
+        ? ((snap.data() as Record<string, unknown>).timeoutCount as number)
+        : 0;
+
     if (remaining.length <= 1) {
-      const winner = remaining[0] ?? null;
+      const winner = remaining[0];
+      if (!winner) return;
       tx.update(roomRef, {
         players: nextPlayers,
-        blitzState: nextBlitz,
+        timedOutUids: nextTimedOut,
+        blitzState: nextBlitz ? serializeBlitzStateForFirestore(nextBlitz) : undefined,
         status: 'finished',
-        winnerUid: winner?.uid ?? null,
-        winnerCornerId: winner?.cornerId ?? null,
+        winnerUid: winner.uid,
+        winnerName: sanitizeDisplayName(winner.name).slice(0, 30),
+        endReason: 'timeout',
+        endedByUid: targetPlayer.uid,
+        endedByName: sanitizeDisplayName(targetPlayer.name).slice(0, 30),
+        timeoutCount: prevTimeoutCount + 1,
+        lastTimeoutName: sanitizeDisplayName(targetPlayer.name).slice(0, 30),
         expiresAt: futureTimestamp(TTL_FINISHED_MS),
         updatedAt: serverTimestamp(),
       });
     } else {
+      const nextCorner = findNextActiveCorner(nextPlayers, timedOutCornerId);
+      const nextTurnIndex = Math.max(
+        0,
+        nextPlayers.findIndex((p) => p.cornerId === nextCorner),
+      );
       tx.update(roomRef, {
         players: nextPlayers,
-        blitzState: nextBlitz,
-        currentCornerId: findNextActiveCorner(nextPlayers, timedOutCornerId),
+        timedOutUids: nextTimedOut,
+        blitzState: nextBlitz ? serializeBlitzStateForFirestore(nextBlitz) : undefined,
+        currentTurnIndex: nextTurnIndex,
+        currentTurnUid: nextPlayers[nextTurnIndex].uid,
+        turnStartedAt: serverTimestamp(),
+        timeoutCount: prevTimeoutCount + 1,
+        lastTimeoutName: sanitizeDisplayName(targetPlayer.name).slice(0, 30),
         updatedAt: serverTimestamp(),
       });
     }
@@ -896,7 +1152,7 @@ export async function heartbeatRoomPresence(roomCode: string, uid: string): Prom
   if (!db || !roomCode || uid === 'local') return;
   try {
     await updateDoc(doc(db, 'online_rooms', roomCode), {
-      [`presence.${uid}`]: { active: true, seenAt: Date.now() },
+      [`presence.${uid}`]: { active: true, seenAt: serverTimestamp() },
     });
   } catch {
     // ignore transient offline errors
@@ -907,10 +1163,34 @@ export async function markRoomPresenceInactive(roomCode: string, uid: string): P
   if (!db || !roomCode || uid === 'local') return;
   try {
     await updateDoc(doc(db, 'online_rooms', roomCode), {
-      [`presence.${uid}`]: { active: false, seenAt: Date.now() },
+      [`presence.${uid}`]: { active: false, seenAt: serverTimestamp() },
     });
   } catch {
     // ignore
+  }
+}
+
+export async function getMyOnlineRooms(uid: string): Promise<OnlineRoom[]> {
+  if (!db || !uid || uid === 'local') return [];
+  try {
+    const q = query(
+      collection(db, 'online_rooms'),
+      where('memberUids', 'array-contains', uid),
+      limit(15),
+    );
+    const snap = await getDocs(q);
+    const rooms = snap.docs
+      .map((d) => normalizeRoomDoc(d.data() as Record<string, unknown>))
+      .filter((r) => r.status === 'waiting' || r.status === 'playing');
+    rooms.sort((a, b) => {
+      const ta = (a.updatedAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+      const tb = (b.updatedAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+      return tb - ta;
+    });
+    return rooms;
+  } catch (err) {
+    logFirestoreError(err, OperationType.LIST, 'online_rooms');
+    return [];
   }
 }
 
@@ -931,7 +1211,7 @@ export function subscribePublicRooms(
   return onSnapshot(
     q,
     (snap) => {
-      const rooms = snap.docs.map((d) => d.data() as OnlineRoom);
+      const rooms = snap.docs.map((d) => normalizeRoomDoc(d.data() as Record<string, unknown>));
       rooms.sort((a, b) => {
         const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
         const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
@@ -955,7 +1235,7 @@ export function subscribeRoom(
   return onSnapshot(
     doc(db, 'online_rooms', roomCode),
     (snap) => {
-      onUpdate(snap.exists() ? (snap.data() as OnlineRoom) : null);
+      onUpdate(snap.exists() ? normalizeRoomDoc(snap.data() as Record<string, unknown>) : null);
     },
     (err) => {
       logFirestoreError(err, OperationType.GET, path);
@@ -1029,8 +1309,13 @@ export async function settleRoomEloForUser(
     };
 
     tx.set(receiptRef, {
-      ...receipt,
-      settledAt: serverTimestamp(),
+      roomCode: room.roomCode,
+      mode: room.gameMode,
+      previousElo: Math.round(beforeElo),
+      newElo: Math.round(afterElo),
+      delta: Math.max(-200, Math.min(200, Math.round(afterElo - beforeElo))),
+      protectedByEarlyAbandon: Boolean(mine.protectedByEarlyAbandon),
+      createdAt: serverTimestamp(),
     });
 
     const eloField = modeGroup === 'arcane' ? 'eloArcane' : 'eloClassic';
@@ -1039,22 +1324,16 @@ export async function settleRoomEloForUser(
       (typeof u.trophiesCount === 'number' ? u.trophiesCount : 0) + (isWinner ? 1 : 0);
 
     tx.update(userRef, {
-      [eloField]: afterElo,
-      [gamesField]: afterGames,
-      trophiesCount: nextTrophies,
+      [eloField]: Math.round(afterElo),
+      [gamesField]: Math.round(afterGames),
+      trophiesCount: Math.round(nextTrophies),
       updatedAt: serverTimestamp(),
     });
 
-    tx.set(
-      dirRef,
-      {
-        [eloField]: afterElo,
-        [gamesField]: afterGames,
-        trophiesCount: nextTrophies,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
+    tx.update(dirRef, {
+      trophiesCount: Math.round(nextTrophies),
+      updatedAt: serverTimestamp(),
+    });
 
     return receipt;
   });
@@ -1135,7 +1414,12 @@ export function subscribeFriendships(
     onUpdate([]);
     return () => {};
   }
-  const q = query(collection(db, 'friendships'), where('uids', 'array-contains', uid));
+  // Exact field from Android firestore.rules: `memberUids`
+  const q = query(
+    collection(db, 'friendships'),
+    where('memberUids', 'array-contains', uid),
+    limit(50),
+  );
   return onSnapshot(
     q,
     (snap) => {
@@ -1159,21 +1443,23 @@ export async function sendFriendRequest(
   if (!db) throw new Error('Firestore no configurado');
   if (me.uid === target.uid) throw new Error('No puedes agregarte a ti mismo.');
   const id = pairDocId(me.uid, target.uid);
-  const uids: [string, string] = me.uid < target.uid ? [me.uid, target.uid] : [target.uid, me.uid];
+  const memberUids: [string, string] =
+    me.uid < target.uid ? [me.uid, target.uid] : [target.uid, me.uid];
   await setDoc(doc(db, 'friendships', id), {
-    uids,
+    memberUids,
     requesterUid: me.uid,
+    recipientUid: target.uid,
     status: 'pending',
     profiles: {
       [me.uid]: {
-        displayName: me.displayName,
+        name: sanitizeDisplayName(me.displayName),
         avatarId: me.avatarId,
-        friendCode: me.friendCode ?? '',
+        friendCode: (me.friendCode ?? '').toUpperCase(),
       },
       [target.uid]: {
-        displayName: target.displayName,
+        name: sanitizeDisplayName(target.displayName),
         avatarId: target.avatarId,
-        friendCode: target.friendCode,
+        friendCode: target.friendCode.toUpperCase(),
       },
     },
     createdAt: serverTimestamp(),
@@ -1202,21 +1488,26 @@ export function subscribeIncomingInvites(
     onUpdate([]);
     return () => {};
   }
+  // Exact Android match_invites rule has NO status field
   const q = query(
     collection(db, 'match_invites'),
     where('toUid', '==', uid),
-    where('status', '==', 'pending'),
     limit(20),
   );
   return onSnapshot(
     q,
     (snap) => {
-      onUpdate(
-        snap.docs.map((d) => ({
+      const now = Date.now();
+      const invites = snap.docs
+        .map((d) => ({
           id: d.id,
           ...(d.data() as Omit<MatchInviteDoc, 'id'>),
-        })),
-      );
+        }))
+        .filter((inv) => {
+          const exp = (inv.expiresAt as { toMillis?: () => number } | undefined)?.toMillis?.();
+          return exp === undefined || exp > now;
+        });
+      onUpdate(invites);
     },
     (err) => {
       logFirestoreError(err, OperationType.LIST, 'match_invites');
@@ -1227,28 +1518,30 @@ export function subscribeIncomingInvites(
 export async function sendMatchInvite(params: {
   roomCode: string;
   gameMode: GameMode;
+  maxPlayers: number;
   from: UserProfile;
   toUid: string;
 }): Promise<void> {
   if (!db) return;
-  await addDoc(collection(db, 'match_invites'), {
+  // Exact deterministic doc ID required by Android isValidMatchInvite: `${roomCode}__${toUid}`
+  const inviteId = `${params.roomCode}__${params.toUid}`;
+  await setDoc(doc(db, 'match_invites', inviteId), {
     roomCode: params.roomCode,
-    gameMode: params.gameMode,
     fromUid: params.from.uid,
-    fromName: params.from.displayName,
+    fromName: sanitizeDisplayName(params.from.displayName),
     fromAvatarId: params.from.avatarId,
     toUid: params.toUid,
-    status: 'pending',
+    gameMode: params.gameMode,
+    maxPlayers: params.maxPlayers,
     createdAt: serverTimestamp(),
+    expiresAt: futureTimestamp(TTL_WAITING_MS),
   });
 }
 
-export async function respondMatchInvite(
-  inviteId: string,
-  status: 'accepted' | 'declined',
-): Promise<void> {
+export async function respondMatchInvite(inviteId: string): Promise<void> {
   if (!db) return;
-  await updateDoc(doc(db, 'match_invites', inviteId), { status });
+  // Android rules allow recipient to delete accepted/declined invites
+  await deleteDoc(doc(db, 'match_invites', inviteId));
 }
 
 export function subscribeDirectMessages(
@@ -1260,19 +1553,23 @@ export function subscribeDirectMessages(
   const id = pairDocId(uidA, uidB);
   const q = query(
     collection(db, 'direct_chats', id, 'messages'),
-    orderBy('createdAt', 'asc'),
+    where('memberUids', 'array-contains', uidA),
     limit(80),
   );
   const path = `direct_chats/${id}/messages`;
   return onSnapshot(
     q,
     (snap) => {
-      onUpdate(
-        snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<ChatMessage, 'id'>),
-        })),
-      );
+      const msgs = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<ChatMessage, 'id'>),
+      }));
+      msgs.sort((a, b) => {
+        const ta = (a.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+        const tb = (b.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+        return ta - tb;
+      });
+      onUpdate(msgs);
     },
     (err) => {
       logFirestoreError(err, OperationType.LIST, path);
@@ -1283,30 +1580,62 @@ export function subscribeDirectMessages(
 export async function sendDirectMessage(params: {
   sender: UserProfile;
   peerUid: string;
+  peerName?: string;
+  peerAvatarId?: AvatarId;
   text: string;
 }): Promise<void> {
   if (!db) return;
   const trimmed = params.text.trim().slice(0, 240);
   if (!trimmed) return;
   const id = pairDocId(params.sender.uid, params.peerUid);
-  const participants =
+  const memberUids: [string, string] =
     params.sender.uid < params.peerUid
       ? [params.sender.uid, params.peerUid]
       : [params.peerUid, params.sender.uid];
 
-  await setDoc(
-    doc(db, 'direct_chats', id),
-    {
-      participants,
-      lastMessage: trimmed,
-      updatedAt: serverTimestamp(),
+  const chatRef = doc(db, 'direct_chats', id);
+  const existing = await getDoc(chatRef);
+  const profiles: Record<string, { name: string; avatarId: AvatarId }> = {
+    [params.sender.uid]: {
+      name: sanitizeDisplayName(params.sender.displayName),
+      avatarId: params.sender.avatarId,
     },
-    { merge: true },
-  );
+    [params.peerUid]: {
+      name: sanitizeDisplayName(params.peerName ?? 'Jugador'),
+      avatarId: params.peerAvatarId ?? 'moon',
+    },
+  };
+
+  if (existing.exists()) {
+    const existingProfiles = existing.data()?.profiles as
+      | Record<string, { name: string; avatarId: AvatarId }>
+      | undefined;
+    if (existingProfiles?.[params.peerUid] && !params.peerName) {
+      profiles[params.peerUid] = existingProfiles[params.peerUid];
+    }
+    await updateDoc(chatRef, {
+      profiles,
+      lastMessageText: trimmed,
+      lastSenderUid: params.sender.uid,
+      lastMessageAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(chatRef, {
+      memberUids,
+      profiles,
+      lastMessageText: trimmed,
+      lastSenderUid: params.sender.uid,
+      lastMessageAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
 
   await addDoc(collection(db, 'direct_chats', id, 'messages'), {
+    chatId: id,
+    memberUids,
     senderUid: params.sender.uid,
-    senderName: params.sender.displayName,
+    senderName: sanitizeDisplayName(params.sender.displayName),
     senderAvatarId: params.sender.avatarId,
     text: trimmed,
     createdAt: serverTimestamp(),

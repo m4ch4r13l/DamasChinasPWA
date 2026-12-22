@@ -93,12 +93,18 @@ export const SocialView: React.FC<SocialViewProps> = ({
     if (!activePeerUid || !msgText.trim()) return;
     const text = msgText;
     setMsgText('');
-    await sendDirectMessage({ sender: profile, peerUid: activePeerUid, text });
+    await sendDirectMessage({
+      sender: profile,
+      peerUid: activePeerUid,
+      peerName: activePeerProfile?.name,
+      peerAvatarId: activePeerProfile?.avatarId,
+      text,
+    });
   };
 
   const activePeerProfile = (() => {
     if (!activePeerUid) return null;
-    const f = accepted.find((item) => item.uids.includes(activePeerUid));
+    const f = accepted.find((item) => item.memberUids.includes(activePeerUid));
     return f?.profiles[activePeerUid] ?? null;
   })();
 
@@ -158,7 +164,7 @@ export const SocialView: React.FC<SocialViewProps> = ({
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-white truncate">{searchResult.displayName}</div>
                       <div className="font-mono-num text-xs text-[#9490A8]">
-                        {searchResult.friendCode} · Elo {searchResult.eloClassic}
+                        {searchResult.friendCode} · {searchResult.trophiesCount} trofeos
                       </div>
                     </div>
                   </div>
@@ -179,7 +185,7 @@ export const SocialView: React.FC<SocialViewProps> = ({
               <section className="rounded-2xl border border-[#342F4C] bg-[#161421] p-5 space-y-2.5">
                 <h2 className="font-display text-sm font-bold text-white">Solicitudes recibidas</h2>
                 {incoming.map((f) => {
-                  const peerUid = f.uids.find((u) => u !== profile.uid) ?? '';
+                  const peerUid = f.memberUids.find((u) => u !== profile.uid) ?? '';
                   const peer = f.profiles[peerUid];
                   return (
                     <div
@@ -188,7 +194,7 @@ export const SocialView: React.FC<SocialViewProps> = ({
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <AvatarIcon avatarId={peer?.avatarId ?? 'moon'} size={18} className="text-[#06B6D4]" />
-                        <span className="text-sm text-white truncate">{peer?.displayName ?? 'Jugador'}</span>
+                        <span className="text-sm text-white truncate">{peer?.name ?? 'Jugador'}</span>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <button
@@ -227,7 +233,7 @@ export const SocialView: React.FC<SocialViewProps> = ({
               ) : (
                 <div className="space-y-2">
                   {accepted.map((f) => {
-                    const peerUid = f.uids.find((u) => u !== profile.uid) ?? '';
+                    const peerUid = f.memberUids.find((u) => u !== profile.uid) ?? '';
                     const peer = f.profiles[peerUid];
                     const selected = activePeerUid === peerUid;
                     return (
@@ -243,7 +249,7 @@ export const SocialView: React.FC<SocialViewProps> = ({
                           <AvatarIcon avatarId={peer?.avatarId ?? 'moon'} size={18} className="text-[#9D6BFF]" />
                           <div className="min-w-0">
                             <div className="text-sm font-medium text-white truncate">
-                              {peer?.displayName ?? 'Jugador'}
+                              {peer?.name ?? 'Jugador'}
                             </div>
                             <div className="font-mono-num text-[11px] text-[#9490A8]">
                               {peer?.friendCode}
@@ -285,7 +291,7 @@ export const SocialView: React.FC<SocialViewProps> = ({
           {/* Direct Chat */}
           <section className="lg:col-span-6 rounded-2xl border border-[#342F4C] bg-[#161421] p-5 flex flex-col min-h-[380px]">
             <h2 className="font-display text-base font-bold text-white mb-3">
-              {activePeerProfile ? `Chat con ${activePeerProfile.displayName}` : 'Chat directo'}
+              {activePeerProfile ? `Chat con ${activePeerProfile.name}` : 'Chat directo'}
             </h2>
 
             {!activePeerUid ? (

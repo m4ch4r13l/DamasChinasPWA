@@ -4,7 +4,13 @@ export type GameMode = 'classic' | 'blitz' | 'arcane';
 
 export type CpuDifficulty = 'easy' | 'medium' | 'hard';
 
-export type UiThemeId = 'obsidian_neon' | 'midnight_cyan' | 'royal_amethyst';
+export type UiThemeId =
+  | 'classic_gold'
+  | 'royal_navy'
+  | 'forest_emerald'
+  | 'velvet_rose'
+  | 'obsidian_neon'
+  | 'light_minimal';
 
 export type BoardThemeId =
   | 'IMPERIAL_WALNUT'
@@ -170,10 +176,6 @@ export interface PlayerDirectoryEntry {
   displayName: string;
   avatarId: AvatarId;
   friendCode: string;
-  eloClassic: number;
-  gamesClassic: number;
-  eloArcane: number;
-  gamesArcane: number;
   trophiesCount: number;
   updatedAt?: unknown;
 }
@@ -206,21 +208,34 @@ export interface OnlineRoom {
   gameMode: GameMode;
   turnTimer: number; // 0 or 60 (forced 0 in blitz)
   blitzSeconds?: 10 | 20 | 30;
+  cpuDifficulty?: CpuDifficulty;
+  activeCorners?: CornerId[];
   maxPlayers: 2 | 3 | 4 | 5 | 6;
   players: RoomPlayer[];
   memberUids: string[];
   boardState: string; // "" in waiting, 121 chars in playing/finished
-  currentCornerId: CornerId;
+  initialBoardState?: string;
+  currentTurnIndex: number;
+  currentTurnUid: string;
+  currentCornerId: CornerId; // derived from players[currentTurnIndex].cornerId for UI
   moveCount: number;
-  moveHistory: MoveRecord[];
-  lastMove: LastMoveInfo | null;
-  winnerUid: string | null;
-  winnerCornerId: CornerId | null;
+  moveHistory?: MoveRecord[];
+  lastMove?: LastMoveInfo | null;
+  surrenderedUids?: string[];
+  timedOutUids?: string[];
+  winnerUid?: string | null;
+  winnerName?: string | null;
+  winnerCornerId?: CornerId | null;
+  endReason?: 'normal' | 'resign' | 'timeout' | 'terminated';
+  endedByUid?: string;
+  endedByName?: string;
   forcedEnd?: boolean;
   arcaneState: ArcaneState | null;
   blitzState: BlitzState | null;
-  presence: Record<string, RoomPresenceEntry>;
+  presence?: Record<string, RoomPresenceEntry>;
+  readyMap?: Record<string, boolean>;
   rematchRoomCode?: string | null;
+  turnStartedAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
   expiresAt?: unknown;
@@ -237,12 +252,19 @@ export interface ChatMessage {
   createdAt?: unknown;
 }
 
+export interface FriendshipProfileEntry {
+  name: string;
+  avatarId: AvatarId;
+  friendCode: string;
+}
+
 export interface FriendshipDoc {
   id: string;
-  uids: [string, string];
+  memberUids: [string, string];
   requesterUid: string;
+  recipientUid: string;
   status: 'pending' | 'accepted';
-  profiles: Record<string, { displayName: string; avatarId: AvatarId; friendCode: string }>;
+  profiles: Record<string, FriendshipProfileEntry>;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -255,8 +277,9 @@ export interface MatchInviteDoc {
   fromAvatarId: AvatarId;
   toUid: string;
   gameMode: GameMode;
-  status: 'pending' | 'accepted' | 'declined';
+  maxPlayers: number;
   createdAt?: unknown;
+  expiresAt?: unknown;
 }
 
 export interface EloSettlementResult {

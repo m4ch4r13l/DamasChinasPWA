@@ -101,6 +101,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
     await sendMatchInvite({
       roomCode: room.roomCode,
       gameMode: room.gameMode,
+      maxPlayers: room.maxPlayers,
       from: profile,
       toUid,
     });
@@ -230,7 +231,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
               <p className="text-xs font-medium text-[#9490A8] mb-2">Invitar amigos</p>
               <div className="flex flex-wrap gap-2">
                 {acceptedFriends.map((f) => {
-                  const peerUid = f.uids.find((u) => u !== profile.uid) ?? '';
+                  const peerUid = f.memberUids.find((u) => u !== profile.uid) ?? '';
                   if (room.memberUids.includes(peerUid)) return null;
                   const peer = f.profiles[peerUid];
                   const sent = invitedUids.has(peerUid);
@@ -243,7 +244,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[#342F4C] bg-[#0B0A10] hover:border-[#7C3AED] disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
                     >
                       <UserPlus size={13} className="text-[#06B6D4]" />
-                      <span>{sent ? `Invitado (${peer?.displayName})` : peer?.displayName ?? 'Amigo'}</span>
+                      <span>{sent ? `Invitado (${peer?.name})` : peer?.name ?? 'Amigo'}</span>
                     </button>
                   );
                 })}

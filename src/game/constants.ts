@@ -121,8 +121,11 @@ export function getEloRank(elo: number): EloRankInfo {
 
 export const UI_THEMES: Array<{ id: UiThemeId; label: string; accent: string; secondary: string }> = [
   { id: 'obsidian_neon', label: 'Obsidiana Neón', accent: '#7C3AED', secondary: '#06B6D4' },
-  { id: 'midnight_cyan', label: 'Cian Medianoche', accent: '#0891B2', secondary: '#9D6BFF' },
-  { id: 'royal_amethyst', label: 'Amatista Real', accent: '#9333EA', secondary: '#F5B942' },
+  { id: 'classic_gold', label: 'Oro Clásico', accent: '#D4A853', secondary: '#8B5CF6' },
+  { id: 'royal_navy', label: 'Azul Real', accent: '#2563EB', secondary: '#38BDF8' },
+  { id: 'forest_emerald', label: 'Esmeralda', accent: '#10B981', secondary: '#F5B942' },
+  { id: 'velvet_rose', label: 'Rosa Terciopelo', accent: '#EC4899', secondary: '#A78BFA' },
+  { id: 'light_minimal', label: 'Minimalista', accent: '#6366F1', secondary: '#06B6D4' },
 ];
 
 export const ARCANE_POWER_META: Record<
