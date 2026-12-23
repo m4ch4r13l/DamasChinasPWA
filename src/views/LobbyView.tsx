@@ -338,8 +338,11 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                 </p>
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => handleCreate(true)}
+                  onClick={() => {
+                    setIsPublic(true);
+                    setTab('create');
+                    setError(null);
+                  }}
                   className="inline-flex items-center gap-2 rounded-xl bg-accent hover:bg-accent-bright px-4 py-2.5 text-sm font-semibold text-accent-fg accent-shadow cursor-pointer"
                 >
                   <Plus size={16} />
